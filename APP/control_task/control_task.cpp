@@ -97,9 +97,24 @@ void controlTask(void *argument){
 void RC_Data_Process(float dt){
 
     last_control_mode = control_mode;
-    control_mode = (rc_data_msg.swD == RC_2_Pos_SW_State_t::DOWN) ?
-        ControlMode::AUTOMATIC :
-        ControlMode::PURELY_MANUAL;
+
+    if(rc_data_msg.swD == RC_2_Pos_SW_State_t::DOWN){
+        // 第一次拨下来：先进入“就绪”，底盘原地锁住，等待 swE
+        if(control_mode != ControlMode::PATH_READY &&
+           control_mode != ControlMode::PATH_TRACKING){
+            control_mode = ControlMode::PATH_READY;
+        }
+
+        // swE 上升沿：就绪 -> 开始跑
+        const bool swE_edge = (rc_data_msg.swE == RC_BTN_SW_State_t::PRESSED) &&
+                              (rc_data_msg.last_swE == RC_BTN_SW_State_t::RELEASED);
+        if(control_mode == ControlMode::PATH_READY && swE_edge){
+            control_mode = ControlMode::PATH_TRACKING;
+        }
+    } else {
+        control_mode = ControlMode::PURELY_MANUAL;
+    }
+
     chassis_cmd_msg.cmd_type = control_mode;
 
     TrygetPoses();
@@ -111,7 +126,8 @@ void RC_Data_Process(float dt){
         case ControlMode::PURELY_MANUAL : {
             PurelyManualProcess(dt);
         } break;
-        
+        case ControlMode::PATH_READY    : break;   // 底盘在 chassis_task 里原地锁住
+        case ControlMode::PATH_TRACKING : break;   // 目标点由 chassis_task 计算
     }
 
 }

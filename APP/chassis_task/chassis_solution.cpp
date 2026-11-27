@@ -72,6 +72,14 @@ void SteerWheel::setVelocity(Velocity_t target_velocity){
 }
 
 /**
+ * @brief 原地保持：目标角 = 当前累计角，驱动轮速度给 0
+ */
+void SteerWheel::stop(void){
+    dirmotor_->setDegWithSpeed(wheel_sum_deg_ * kWheelDirReduction, dirmotor_->kMaxDegSpeed);
+    drivemotor_->setDegSpeed(0.0f);
+}
+
+/**
  * @brief Homing function about single steerwheel
  * 
  */
@@ -202,6 +210,12 @@ void SteerChassis::run(const ChassisTwist &twist){
         steerwheels_[i].setVelocity(velocitys_[i]);
     }
 
+}
+
+void SteerChassis::stop(void){
+    for(uint8_t i = 0; i < kWheelNum; ++i){
+        steerwheels_[i].stop();
+    }
 }
 
 void SteerChassis::ForWardKine(const pub_imu_data &imu_data){

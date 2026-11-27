@@ -83,6 +83,7 @@ public:
         edge_at_zero_ = edge_at_zero;
     }
     void setVelocity(Velocity_t target_velocity);
+    void stop(void);                 // 原地保持：舵轮锁住当前角度，驱动轮零速
     void homing(void);
     bool IsReady(void) { return hashoming_; }
     Velocity_t getVelocity(){ return current_velocity_; }
@@ -156,6 +157,7 @@ public:
     }
 
     void run(const ChassisTwist &cmd);
+    void stop(void);
 
     void homing(void){
         for(uint8_t i = 0; i < kWheelNum; ++i){

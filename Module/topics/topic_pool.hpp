@@ -18,6 +18,8 @@
 enum class ControlMode : uint8_t {
   PURELY_MANUAL = 0,  //x方向速度， y方向速度， 目标yaw
   AUTOMATIC,  //x坐标， y坐标， 目标yaw
+  PATH_READY,     //路径跟踪就绪：底盘原地锁住，等待 swE 启动
+  PATH_TRACKING,  //路径跟踪运行中：x_tar/y_tar/yaw_deg 不使用
 };
 
 
