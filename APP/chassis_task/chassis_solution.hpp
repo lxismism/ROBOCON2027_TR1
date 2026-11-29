@@ -187,6 +187,8 @@ public:
     }
 
     ChassisPose getChassisPose(){ return cur_world_pose_; }
+    float getAccX() const { return acc_x_; }
+    float getAccY() const { return acc_y_; }
 
 
 
@@ -217,6 +219,11 @@ private:
     SteerWheel steerwheels_[kWheelNum]{};
     Velocity_t velocitys_[kWheelNum]{};
     ChassisTwist chassis_actual_twist_{};
+
+    float acc_x_{};       // 底盘实际 x 加速度 m/s^2
+    float acc_y_{};       // 底盘实际 y 加速度 m/s^2
+    float last_vx_{};     // 上一次的 vx，用于差分
+    float last_vy_{};     // 上一次的 vy，用于差分
 
     ChassisPose cur_world_pose_{};
     ChassisPose chassis_target_pose_{};

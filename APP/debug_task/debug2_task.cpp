@@ -47,6 +47,7 @@ extern C620Motor lift_motor;
 extern PID_t pid_x_pos;        //在 chassis_task.cpp 中定义
 extern PID_t pid_y_pos;
 extern PID_t pid_deg_pos;
+extern SteerChassis SteerChassis_solver;   
 
 
 static TypedTopicSubscriber<pub_chassis_FK_pose> chassis_FK_pose_sub("chassis_FK_pose", 8U);
@@ -90,7 +91,7 @@ void printChassisCurse(){
            "%.3f,%.3f,"                                     //17~18 : 底盘角度环
            "%.3f,%.3f,"                                     //19~20 : x位置环
            "%.3f,%.3f,"                                  //21~22 : y位置环
-           "%.3f,%.3f,%.3f\r\n"
+           "%.3f,%.3f,%.3f,%.3f,%.3f\r\n"
         ,chassis_dirmotor1.getSpeedPid().Ref      //速度环目标值
         ,chassis_dirmotor1.getSpeedPid().Measure
         ,chassis_dirmotor2.getSpeedPid().Ref
@@ -121,6 +122,8 @@ void printChassisCurse(){
         ,chassis_FK_pose_msg.x
         ,chassis_FK_pose_msg.y
         ,chassis_FK_pose_msg.yaw_deg
+        ,SteerChassis_solver.getAccX()
+        ,SteerChassis_solver.getAccY()
     );
 }
 
