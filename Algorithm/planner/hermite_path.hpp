@@ -1,9 +1,11 @@
 /**
  * @file hermite_path.hpp
  * @author Tim (2055144074@qq.com)
- * @brief 硬编码的 Hermite 路径：密采样 + 等弧长重采样，提供按弧长取点与最近点投影
- * @version 0.1
- * @date 2026-11-26
+ * @brief Hermite 路径：支持 2~8 个控制点（1~7 段）
+ *        可用现成多项式系数或点位+方向向量建表，也可以写死点位
+ *        密采样 + 等弧长重采样后，提供按弧长取点与最近点投影
+ * @version 0.2
+ * @date 2026-11-30
  *
  * @copyright Copyright (c) 2026
  *
@@ -17,6 +19,18 @@
 class HermitePath{
 public:
 
+    static constexpr uint8_t kMaxSegNum = 7U;        // 最多 8 个点，即 7 段
+
+    struct Point{
+        float x;
+        float y;
+    };
+
+    struct Direction{
+        float x;
+        float y;
+    };
+
     struct PathTarget{
         float x;        // 点坐标
         float y;
@@ -25,48 +39,40 @@ public:
         float ty;
     };
 
-    // 密采样 + 等弧长重采样，建立路径点表
-    void init(void){
-        point_num_ = 0U;
-        total_length_ = 0.0f;
+    // 用现成的多项式系数建表：coef[i] = {ax3, ax2, ax1, ax0, ay3, ay2, ay1, ay0}
+    void setCoef(const float (&coef)[kMaxSegNum][8], uint8_t seg_num){
+        if(seg_num == 0U || seg_num > kMaxSegNum){
+            clear();
+            return;
+        }
 
-        float last_x = evalX(0U, 0.0f);
-        float last_y = evalY(0U, 0.0f);
-        pushPoint(last_x, last_y, 0.0f);
-
-        float since_last = 0.0f;
-
-        for(uint8_t seg = 0U; seg < kSegNum; ++seg){
-            for(uint16_t i = 1U; i <= kDensePerSeg; ++i){
-                const float u = static_cast<float>(i) / static_cast<float>(kDensePerSeg);
-                const float x = evalX(seg, u);
-                const float y = evalY(seg, u);
-
-                const float dx = x - last_x;
-                const float dy = y - last_y;
-                since_last += std::sqrt(dx * dx + dy * dy);
-                last_x = x;
-                last_y = y;
-
-                if(since_last >= kArcStep){
-                    pushPoint(x, y, points_[point_num_ - 1U].s + since_last);
-                    since_last = 0.0f;
-                }
+        seg_num_ = seg_num;
+        for(uint8_t i = 0U; i < seg_num_; ++i){
+            for(uint8_t j = 0U; j < 8U; ++j){
+                coef_[i][j] = coef[i][j];
             }
         }
 
-        // 收尾：保证终点一定在表里
-        const float end_x = evalX(kSegNum - 1U, 1.0f);
-        const float end_y = evalY(kSegNum - 1U, 1.0f);
-        const PathPoint &last = points_[point_num_ - 1U];
-        if(last.x != end_x || last.y != end_y){
-            const float dx = end_x - last.x;
-            const float dy = end_y - last.y;
-            pushPoint(end_x, end_y, last.s + std::sqrt(dx * dx + dy * dy));
+        init();
+    }
+
+    // 用点位和方向向量算系数再建表：point_num 取 2~8，directions 是每个点处的切线向量
+    void setPath(const Point *points, const Direction *directions, uint8_t point_num){
+        if(points == nullptr || directions == nullptr ||
+           point_num < 2U || point_num > (kMaxSegNum + 1U)){
+            clear();
+            return;
         }
 
-        total_length_ = points_[point_num_ - 1U].s;
+        seg_num_ = point_num - 1U;
+        for(uint8_t i = 0U; i < seg_num_; ++i){
+            calcCoef(points[i], directions[i], points[i + 1U], directions[i + 1U], coef_[i]);
+        }
+
+        init();
     }
+
+    bool isValid(void) const { return (seg_num_ > 0U) && (point_num_ >= 2U); }
 
     float getTotalLength(void) const { return total_length_; }
 
@@ -127,7 +133,6 @@ public:
 
 private:
 
-    static constexpr uint8_t kSegNum = 5U;
     static constexpr uint16_t kDensePerSeg = 1000U;   // 每段密采样次数，只用于算弧长
     static constexpr float kArcStep = 0.02f;          // 等弧长重采样间隔，单位 m
     static constexpr uint16_t kMaxPointNum = 1600U;
@@ -138,25 +143,39 @@ private:
         float s;
     };
 
-            // 每段系数：{ax3, ax2, ax1, ax0, ay3, ay2, ay1, ay0}
-    static constexpr float kCoef[kSegNum][8] = {
-        {  1.6f, -2.4f,  -1.0f,   0.0f,   0.0f,   0.0f, 0.0f, 0.0f},   // P0 -> P1
-        { -1.0f,  2.0f,  -1.0f,  -1.8f,  -1.6f,   2.9f, 0.0f, 0.0f},   // P1 -> P2
-        { -2.2f,  3.8f,   0.0f,  -1.8f,   0.4f,  -0.6f, 1.0f, 1.3f},   // P2 -> P3
-        {  1.0f, -2.0f,   1.0f,  -0.2f,  -0.4f,   0.6f, 1.0f, 2.1f},   // P3 -> P4
-        {  2.2f, -3.8f,   0.0f,  -0.2f,  -0.4f,   0.1f, 1.0f, 3.3f},   // P4 -> P5
-    };
+    float coef_[kMaxSegNum][8]{};
+    uint8_t seg_num_{};
 
     PathPoint points_[kMaxPointNum]{};
     uint16_t point_num_{};
     float total_length_{};
 
-    static float evalX(uint8_t seg, float u){
-        return ((kCoef[seg][0] * u + kCoef[seg][1]) * u + kCoef[seg][2]) * u + kCoef[seg][3];
+    void clear(void){
+        seg_num_ = 0U;
+        point_num_ = 0U;
+        total_length_ = 0.0f;
     }
 
-    static float evalY(uint8_t seg, float u){
-        return ((kCoef[seg][4] * u + kCoef[seg][5]) * u + kCoef[seg][6]) * u + kCoef[seg][7];
+    // 由两端点 a、b 和两处切线 m0、m1 算一段三次式的系数
+    static void calcCoef(const Point &a, const Direction &m0,
+                         const Point &b, const Direction &m1, float *coef){
+        coef[0] =  2.0f * a.x + m0.x - 2.0f * b.x + m1.x;      // u³
+        coef[1] = -3.0f * a.x - 2.0f * m0.x + 3.0f * b.x - m1.x; // u²
+        coef[2] = m0.x;                                        // u
+        coef[3] = a.x;                                         // 常数
+
+        coef[4] =  2.0f * a.y + m0.y - 2.0f * b.y + m1.y;
+        coef[5] = -3.0f * a.y - 2.0f * m0.y + 3.0f * b.y - m1.y;
+        coef[6] = m0.y;
+        coef[7] = a.y;
+    }
+
+    float evalX(uint8_t seg, float u) const {
+        return ((coef_[seg][0] * u + coef_[seg][1]) * u + coef_[seg][2]) * u + coef_[seg][3];
+    }
+
+    float evalY(uint8_t seg, float u) const {
+        return ((coef_[seg][4] * u + coef_[seg][5]) * u + coef_[seg][6]) * u + coef_[seg][7];
     }
 
     void pushPoint(float x, float y, float s){
@@ -165,5 +184,50 @@ private:
         points_[point_num_].y = y;
         points_[point_num_].s = s;
         ++point_num_;
+    }
+
+    // 密采样 + 等弧长重采样，建立路径点表
+    void init(void){
+        point_num_ = 0U;
+        total_length_ = 0.0f;
+
+        if(seg_num_ == 0U) return;
+
+        float last_x = evalX(0U, 0.0f);
+        float last_y = evalY(0U, 0.0f);
+        pushPoint(last_x, last_y, 0.0f);
+
+        float since_last = 0.0f;
+
+        for(uint8_t seg = 0U; seg < seg_num_; ++seg){
+            for(uint16_t i = 1U; i <= kDensePerSeg; ++i){
+                const float u = static_cast<float>(i) / static_cast<float>(kDensePerSeg);
+                const float x = evalX(seg, u);
+                const float y = evalY(seg, u);
+
+                const float dx = x - last_x;
+                const float dy = y - last_y;
+                since_last += std::sqrt(dx * dx + dy * dy);
+                last_x = x;
+                last_y = y;
+
+                if(since_last >= kArcStep){
+                    pushPoint(x, y, points_[point_num_ - 1U].s + since_last);
+                    since_last = 0.0f;
+                }
+            }
+        }
+
+        // 收尾：保证终点一定在表里
+        const float end_x = evalX(seg_num_ - 1U, 1.0f);
+        const float end_y = evalY(seg_num_ - 1U, 1.0f);
+        const PathPoint &last = points_[point_num_ - 1U];
+        if(last.x != end_x || last.y != end_y){
+            const float dx = end_x - last.x;
+            const float dy = end_y - last.y;
+            pushPoint(end_x, end_y, last.s + std::sqrt(dx * dx + dy * dy));
+        }
+
+        total_length_ = points_[point_num_ - 1U].s;
     }
 };
