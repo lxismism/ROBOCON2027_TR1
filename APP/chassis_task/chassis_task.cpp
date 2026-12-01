@@ -32,8 +32,12 @@ extern std::array<C620Motor*, kWheelNum> chassis_dirmotors;
 extern std::array<VESCMotor*, kWheelNum> chassis_drivemotors;
 SteerChassis SteerChassis_solver(chassis_dirmotors, chassis_drivemotors);
 
-static TypedTopicPublisher<pub_chassis_FK_pose> chassis_FK_pose_pub("chassis_FK_pose");
-static pub_chassis_FK_pose chassis_FK_pose_msg{};
+// static TypedTopicPublisher<pub_chassis_FK_pose> chassis_FK_pose_pub("chassis_FK_pose");
+// static pub_chassis_FK_pose chassis_FK_pose_msg{};
+
+static TypedTopicSubscriber<pub_vision_pose> vision_pose_sub("vision_pose", 8U);
+static pub_vision_pose vision_pose_msg{};
+
 
 static TypedTopicSubscriber<pub_chassis_cmd> chassis_cmd_sub("chassis_cmd", 8U);
 static pub_chassis_cmd chassis_cmd_msg{};
@@ -66,21 +70,17 @@ static PID_t pid_x_track{.Kp = 1.0f, .Ki = 0.0f, .Kd = 0.0f,
 static PID_t pid_y_track{.Kp = 1.0f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 
-static constexpr float kPathSpeed     = 2.0f;   // 巡航速度 m/s
-static constexpr float kPathLookahead = 0.35f;   // 前瞻距离 m，只用于取前馈方向
+static constexpr float kPathSpeed     = 0.3f;   // 巡航速度 m/s
+static constexpr float kPathLookahead = 0.3f;   // 前瞻距离 m，只用于取前馈方向
 static constexpr float kPathAccel     = 5.0f;   // 速度斜坡的加速度 m/s^2
 static constexpr float kPathJerk      = 5.0f;   // 速度斜坡的jerk m/s^3
 static constexpr float kPathBrakeDist = 0.5f;   // 距终点这么远开始线性降速 m
 
 // 写死参数的路径：每行 = {ax3, ax2, ax1, ax0, ay3, ay2, ay1, ay0}
 // kChassisPathSegNum 是实际使用的段数，表的行数固定为 kMaxSegNum，多出来的行不读
-static constexpr uint8_t kChassisPathSegNum = 5U;
+static constexpr uint8_t kChassisPathSegNum = 1U;
 static constexpr float kChassisPathCoef[HermitePath::kMaxSegNum][8] = {
-    { 0.265296f, -0.463938f, -0.256858f, 0.000000f, -1.269846f, 1.864551f, 0.768995f, 0.000000f },  // 段0 (0.000,0.000) -> (-0.456,1.364)
-    { -0.192773f, 0.289361f, -0.807189f, -0.455500f, 1.258665f, -1.986814f, 1.429349f, 1.363700f },  // 段1 (-0.456,1.364) -> (-1.166,2.065)
-    { 0.796018f, -0.770451f, -0.539767f, -1.166100f, -0.440520f, 0.785159f, 0.824061f, 2.064900f },  // 段2 (-1.166,2.065) -> (-1.680,3.234)
-    { -0.794653f, 1.381005f, 0.438748f, -1.680300f, -0.618886f, -0.700512f, 1.531298f, 3.233600f },  // 段3 (-1.680,3.234) -> (-0.655,3.446)
-    { 0.687226f, -1.655550f, 0.390323f, -0.655200f, 4.006823f, -5.684036f, -0.824987f, 3.445500f },  // 段4 (-0.655,3.446) -> (-1.233,0.943)
+    { 0.105042f, -1.106553f, -0.473089f, 0.000000f, -5.560916f, 8.496343f, 1.747472f, 0.000000f },  // 段0 (0.000,0.000) -> (-1.475,4.683)
 };
 
 // 随机起点hermite路径的预设点：第 0 个点运行时用当前位姿覆盖，剩下点按顺序填写。
@@ -143,15 +143,16 @@ void chassisTask(void *argument){
     for(;;)
     {
         (void)imu_data_sub.TryGet(&imu_data_msg);
+        (void)vision_pose_sub.TryGet(&vision_pose_msg);
 
         if(!SteerChassis_solver.HasHoming()){
             SteerChassis_solver.homing();
         } else{
             SteerChassis_solver.updateChassisState(imu_data_msg);
-            chassis_FK_pose_msg.x = SteerChassis_solver.getChassisPose().x;
-            chassis_FK_pose_msg.y = SteerChassis_solver.getChassisPose().y;
-            chassis_FK_pose_msg.yaw_deg = SteerChassis_solver.getChassisPose().yaw_deg;
-            chassis_FK_pose_pub.Publish(chassis_FK_pose_msg);
+            // vision_pose_msg.x = SteerChassis_solver.getChassisPose().x;
+            // vision_pose_msg.y = SteerChassis_solver.getChassisPose().y;
+            // vision_pose_msg.yaw_deg = SteerChassis_solver.getChassisPose().yaw_deg;
+            // chassis_FK_pose_pub.Publish(vision_pose_msg);
 
             (void) chassis_cmd_sub.TryGet(&chassis_cmd_msg);
             // 【新增】进入跟踪的瞬间，重置进度和控制器状态-------------------------
@@ -201,14 +202,14 @@ void ChassisForAuto(){
 
     ramp_x = planner_x.computeOutput(chassis_cmd_msg.x_tar, 1.5f);
     twist.vx = 
-    PID_Calculate(&pid_x_pos, chassis_FK_pose_msg.x, ramp_x, planner_x.getAccel());
+    PID_Calculate(&pid_x_pos, vision_pose_msg.x, ramp_x, planner_x.getAccel());
 
     ramp_y = planner_y.computeOutput(chassis_cmd_msg.y_tar, 1.5f);
     twist.vy =  
-    PID_Calculate(&pid_y_pos, chassis_FK_pose_msg.y, ramp_y, planner_y.getAccel());
+    PID_Calculate(&pid_y_pos, vision_pose_msg.y, ramp_y, planner_y.getAccel());
 
 
-    const float yaw_now = chassis_FK_pose_msg.yaw_deg;                 // 窗口值 [-180,180)
+    const float yaw_now = vision_pose_msg.yaw_deg;                 // 窗口值 [-180,180)
     const float yaw_ref = yaw_now + math_utils::WrapAngle(
                                     chassis_cmd_msg.yaw_deg - yaw_now, -180.0f, 180.0f);
     ramp_yaw = planner_yaw.computeOutput(yaw_ref, 720.0f);
@@ -226,7 +227,7 @@ void ChassisForManual(){
     twist.vx = chassis_cmd_msg.x_tar;
     twist.vy = chassis_cmd_msg.y_tar;
 
-    const float yaw_now = chassis_FK_pose_msg.yaw_deg;                 // 窗口值 [-180,180)
+    const float yaw_now = vision_pose_msg.yaw_deg;                 // 窗口值 [-180,180)
     const float yaw_ref = yaw_now + math_utils::WrapAngle(
                                     chassis_cmd_msg.yaw_deg - yaw_now, -180.0f, 180.0f);
     twist.deg_omega = PID_Calculate(&pid_deg_pos, yaw_now, yaw_ref);
@@ -247,8 +248,8 @@ void ChassisForPathTracking(){
         return;
     }
 
-    const float pose_x = chassis_FK_pose_msg.x;
-    const float pose_y = chassis_FK_pose_msg.y;
+    const float pose_x = vision_pose_msg.x;
+    const float pose_y = vision_pose_msg.y;
     const float total_s = chassis_path.getTotalLength();
 
     // 当前位姿在路径上的投影；进度只进不退
@@ -274,7 +275,7 @@ void ChassisForPathTracking(){
     twist.vy = PID_Calculate(&pid_y_track, pose_y, ref.y, v_ref * look.ty);
 
     // yaw 锁 0
-    const float yaw_now = chassis_FK_pose_msg.yaw_deg;
+    const float yaw_now = vision_pose_msg.yaw_deg;
     const float yaw_ref = yaw_now + math_utils::WrapAngle(0.0f - yaw_now, -180.0f, 180.0f);
     twist.deg_omega = PID_Calculate(&pid_deg_pos, yaw_now, yaw_ref);
 
@@ -296,8 +297,8 @@ void rebuildPath(){
     }
 
     // 起点用当前位姿覆盖，起点切线为：起点指向下一个点的向量（不归一化）
-    points[0].x = chassis_FK_pose_msg.x;
-    points[0].y = chassis_FK_pose_msg.y;
+    points[0].x = vision_pose_msg.x;
+    points[0].y = vision_pose_msg.y;
     dirs[0].x = points[1].x - points[0].x;
     dirs[0].y = points[1].y - points[0].y;
 

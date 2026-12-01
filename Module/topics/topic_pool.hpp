@@ -87,7 +87,7 @@ struct pub_rc_data{
 struct pub_vision_pose{
   float x;
   float y;
-  float yaw;
+  float yaw_deg;
   uint32_t timestamp_ms;
 };
 

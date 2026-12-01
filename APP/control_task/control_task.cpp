@@ -26,8 +26,10 @@ static pub_rc_data rc_data_msg{};
 
 static TypedTopicPublisher<pub_chassis_cmd> chassis_cmd_pub("chassis_cmd");
 static pub_chassis_cmd chassis_cmd_msg{};
-static TypedTopicSubscriber<pub_chassis_FK_pose> chassis_FK_pose_sub("chassis_FK_pose", 8U);
-static pub_chassis_FK_pose chassis_FK_pose_msg{};
+// static TypedTopicSubscriber<pub_chassis_FK_pose> chassis_FK_pose_sub("chassis_FK_pose", 8U);
+// static pub_chassis_FK_pose chassis_FK_pose_msg{};
+static TypedTopicSubscriber<pub_vision_pose> vision_pose_sub("vision_pose", 8U);
+static pub_vision_pose vision_pose_msg{};
 
 uint32_t dwt_cnt{};
 uint32_t rc_dwt_cnt{};        //记录上一次收到遥控器帧的时刻
@@ -149,9 +151,9 @@ void AutomaticProcess(float dt){
         switch (automaticState) {
 
             case AutomaticState::STEP1 : {
-                chassis_cmd_msg.x_tar = chassis_FK_pose_msg.x;
-                chassis_cmd_msg.y_tar = chassis_FK_pose_msg.y;
-                chassis_cmd_msg.yaw_deg = chassis_FK_pose_msg.yaw_deg;
+                chassis_cmd_msg.x_tar = vision_pose_msg.x;
+                chassis_cmd_msg.y_tar = vision_pose_msg.y;
+                chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
             } break;
             case AutomaticState::STEP2 : {
                 chassis_cmd_msg.x_tar += 1.0f;
@@ -207,7 +209,7 @@ void PurelyManualProcess(float dt){
 } 
 
 void TrygetPoses(){
-    (void)chassis_FK_pose_sub.TryGet(&chassis_FK_pose_msg);
+    (void)vision_pose_sub.TryGet(&vision_pose_msg);
 }
 
 void nextStep(){
