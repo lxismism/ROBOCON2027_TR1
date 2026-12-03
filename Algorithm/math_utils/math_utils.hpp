@@ -28,7 +28,7 @@ inline void Clamp(float &val, float min, float max){
 inline float WrapAngle(float val, float min, float max){
     float range_size = max - min;
     if(range_size <= 0.0f) return min;
-    val = std::fmodf(val - min , range_size);
+    val = std::fmod(val - min , range_size);
     if(val < 0.0f) val += range_size;
     return val + min; 
 }

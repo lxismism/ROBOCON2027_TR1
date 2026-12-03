@@ -11,7 +11,7 @@
 
 #pragma once
 
-#include "Canbus.hpp"
+#include "CanBus.hpp"
 #include "pid_controller.hpp"
 #include "mit_controller.hpp"
 #include "math_utils.hpp"

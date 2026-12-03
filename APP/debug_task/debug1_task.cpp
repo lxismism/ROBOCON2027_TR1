@@ -18,7 +18,7 @@
 #include "topics.hpp"
 #include "mit_controller.hpp"
 
-#include "Canbus.hpp"
+#include "CanBus.hpp"
 #include "MotorBase.hpp"
 #include "djiMotor.hpp"
 #include "dmMotor.hpp"

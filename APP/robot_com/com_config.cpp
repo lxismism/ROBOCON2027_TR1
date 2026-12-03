@@ -28,7 +28,7 @@
 #include "host_comm.hpp"
 #include "host_msgs.hpp"
 
-#include "Canbus.hpp"
+#include "CanBus.hpp"
 #include "MotorBase.hpp"
 #include "djiMotor.hpp"
 #include "vescMotor.hpp"
