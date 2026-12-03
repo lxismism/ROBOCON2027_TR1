@@ -86,29 +86,30 @@ void debug2Task(void *argument){
 
 void printChassisCurse(){
 
-    printf("%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"      //1~8   : 四个舵向电机速度环，Ref、Measure 交替
-           "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"      //9~16  : 四个舵向电机角度环，Ref、Measure 交替
+    printf(
+        //   "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"      //1~8   : 四个舵向电机速度环，Ref、Measure 交替
+        //   "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"      //9~16  : 四个舵向电机角度环，Ref、Measure 交替
            "%.3f,%.3f,"                                     //17~18 : 底盘角度环
            "%.3f,%.3f,"                                     //19~20 : x位置环
            "%.3f,%.3f,"                                  //21~22 : y位置环
            "%.3f,%.3f,%.3f,%.3f,%.3f\r\n"
-        ,chassis_dirmotor1.getSpeedPid().Ref      //速度环目标值
-        ,chassis_dirmotor1.getSpeedPid().Measure
-        ,chassis_dirmotor2.getSpeedPid().Ref
-        ,chassis_dirmotor2.getSpeedPid().Measure
-        ,chassis_dirmotor3.getSpeedPid().Ref
-        ,chassis_dirmotor3.getSpeedPid().Measure
-        ,chassis_dirmotor4.getSpeedPid().Ref
-        ,chassis_dirmotor4.getSpeedPid().Measure
+        // ,chassis_dirmotor1.getSpeedPid().Ref      //速度环目标值
+        // ,chassis_dirmotor1.getSpeedPid().Measure
+        // ,chassis_dirmotor2.getSpeedPid().Ref
+        // ,chassis_dirmotor2.getSpeedPid().Measure
+        // ,chassis_dirmotor3.getSpeedPid().Ref
+        // ,chassis_dirmotor3.getSpeedPid().Measure
+        // ,chassis_dirmotor4.getSpeedPid().Ref
+        // ,chassis_dirmotor4.getSpeedPid().Measure
 
-        ,chassis_dirmotor1.getDegPid().Ref
-        ,chassis_dirmotor1.getDegPid().Measure
-        ,chassis_dirmotor2.getDegPid().Ref
-        ,chassis_dirmotor2.getDegPid().Measure
-        ,chassis_dirmotor3.getDegPid().Ref
-        ,chassis_dirmotor3.getDegPid().Measure
-        ,chassis_dirmotor4.getDegPid().Ref
-        ,chassis_dirmotor4.getDegPid().Measure
+        // ,chassis_dirmotor1.getDegPid().Ref
+        // ,chassis_dirmotor1.getDegPid().Measure
+        // ,chassis_dirmotor2.getDegPid().Ref
+        // ,chassis_dirmotor2.getDegPid().Measure
+        // ,chassis_dirmotor3.getDegPid().Ref
+        // ,chassis_dirmotor3.getDegPid().Measure
+        // ,chassis_dirmotor4.getDegPid().Ref
+        // ,chassis_dirmotor4.getDegPid().Measure
 
         ,pid_deg_pos.Ref
         ,pid_deg_pos.Measure

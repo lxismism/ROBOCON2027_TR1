@@ -59,37 +59,38 @@ static constexpr float kYawMaxAccel = 2700.0f;
 static HermitePath chassis_path{};
 static S_RampPlanner planner_path_speed{};
 
-// 路径跟踪专用的位置环，只用 P：
+// 路径跟踪位置环
 // 速度大小由前馈给定；积分项面对恒定的横向偏差会一直累积（积分饱和），破坏匀速，所以 Ki = 0。
-static PID_t pid_x_track{.Kp = 1.0f, .Ki = 0.0f, .Kd = 0.0f,
+static PID_t pid_x_track{.Kp = 1.5f, .Ki = 0.0f, .Kd = 0.2f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
-static PID_t pid_y_track{.Kp = 1.0f, .Ki = 0.0f, .Kd = 0.0f,
+static PID_t pid_y_track{.Kp = 1.5f, .Ki = 0.0f, .Kd = 0.2f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 
-static constexpr float kPathSpeed     = 2.0f;   // 巡航速度 m/s
-static constexpr float kPathLookahead = 0.35f;   // 前瞻距离 m，只用于取前馈方向
-static constexpr float kPathAccel     = 5.0f;   // 速度斜坡的加速度 m/s^2
-static constexpr float kPathJerk      = 5.0f;   // 速度斜坡的jerk m/s^3
-static constexpr float kPathBrakeDist = 0.5f;   // 距终点这么远开始线性降速 m
+static constexpr float kPathSpeed     = 1.0f;    // 巡航速度 m/s
+static constexpr float kPathLookahead = 0.35f;   // 前馈距离 m，用于取前馈方向
+static constexpr float kPathAccel     = 5.0f;    // 加速度 m/s^2
+static constexpr float kPathJerk      = 15.0f;   // jerk m/s^3
+static constexpr float kPathBrakeDist = 0.5f;    // 距终点这么远开始线性降速 m
 
 // 写死参数的路径：每行 = {ax3, ax2, ax1, ax0, ay3, ay2, ay1, ay0}
-// kChassisPathSegNum 是实际使用的段数，表的行数固定为 kMaxSegNum，多出来的行不读
-static constexpr uint8_t kChassisPathSegNum = 5U;
+
+static constexpr uint8_t kChassisPathSegNum = 6U;
 static constexpr float kChassisPathCoef[HermitePath::kMaxSegNum][8] = {
-    { 0.265296f, -0.463938f, -0.256858f, 0.000000f, -1.269846f, 1.864551f, 0.768995f, 0.000000f },  // 段0 (0.000,0.000) -> (-0.456,1.364)
-    { -0.192773f, 0.289361f, -0.807189f, -0.455500f, 1.258665f, -1.986814f, 1.429349f, 1.363700f },  // 段1 (-0.456,1.364) -> (-1.166,2.065)
-    { 0.796018f, -0.770451f, -0.539767f, -1.166100f, -0.440520f, 0.785159f, 0.824061f, 2.064900f },  // 段2 (-1.166,2.065) -> (-1.680,3.234)
-    { -0.794653f, 1.381005f, 0.438748f, -1.680300f, -0.618886f, -0.700512f, 1.531298f, 3.233600f },  // 段3 (-1.680,3.234) -> (-0.655,3.446)
-    { 0.687226f, -1.655550f, 0.390323f, -0.655200f, 4.006823f, -5.684036f, -0.824987f, 3.445500f },  // 段4 (-0.655,3.446) -> (-1.233,0.943)
+    { 0.095186f, -0.108424f, -0.055462f, 0.000000f, 0.610557f, -0.375216f, 0.733859f, 0.000000f },  // 段0 (0.000,0.000) -> (-0.069,0.969)
+{ -0.028226f, 0.042644f, 0.003882f, -0.068700f, -0.191916f, 0.268029f, 0.531886f, 0.969200f },  // 段1 (-0.069,0.969) -> (-0.050,1.577)
+{ 0.119161f, -0.584165f, 0.006704f, -0.050400f, 0.034288f, -0.394707f, 0.734519f, 1.577200f },  // 段2 (-0.050,1.577) -> (-0.509,1.951)
+{ 0.702683f, -1.130022f, -0.547961f, -0.508700f, -0.053144f, 0.040557f, 0.032687f, 1.951300f },  // 段3 (-0.509,1.951) -> (-1.484,1.971)
+{ 0.250754f, -0.155619f, -0.441035f, -1.484000f, 0.231788f, -0.633137f, -0.028751f, 1.971400f },  // 段4 (-1.484,1.971) -> (-1.830,1.541)
+{ 0.159063f, -0.093652f, -0.000012f, -1.829900f, -0.163038f, 0.223277f, -0.639939f, 1.541300f },  // 段5 (-1.830,1.541) -> (-1.764,0.962)
 };
 
-// 随机起点hermite路径的预设点：第 0 个点运行时用当前位姿覆盖，剩下点按顺序填写。
+// 随机起点hermite路径的预设点：第0个点运行时用当前位姿覆盖，剩下点按顺序填写。
 
 //坐标
 static constexpr HermitePath::Point kRandomPoints[] = {
     {0.0f, 0.0f},       // 起点（运行时覆盖）
-    {-1.8f, 1.3f},      // 中间点
-    {-0.2f, 2.1f},      // 终点
+    {-1.3f, 1.3f},      // 中间点
+    {-0.5f, 2.1f},      // 终点
 };
 
 //方向向量
@@ -114,7 +115,7 @@ enum class ChassisPathMode : uint8_t {
     RANDOM_START,       // 以启动瞬间位姿为起点
 };
 
-static constexpr ChassisPathMode kChassisPathMode = ChassisPathMode::FIXED;   // ← 在这里选模式
+static constexpr ChassisPathMode kChassisPathMode = ChassisPathMode::RANDOM_START;   // ← 在这里选模式
 
 static ControlMode last_cmd_type = ControlMode::PURELY_MANUAL;
 static float path_progress = 0.0f;              // 已走过的弧长，只进不退
