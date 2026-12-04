@@ -61,16 +61,19 @@ static S_RampPlanner planner_path_speed{};
 
 // 路径跟踪位置环
 // 速度大小由前馈给定；积分项面对恒定的横向偏差会一直累积（积分饱和），破坏匀速，所以 Ki = 0。
-static PID_t pid_x_track{.Kp = 1.5f, .Ki = 0.0f, .Kd = 0.2f,
+static PID_t pid_x_track{.Kp = 1.1f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
-static PID_t pid_y_track{.Kp = 1.5f, .Ki = 0.0f, .Kd = 0.2f,
+static PID_t pid_y_track{.Kp = 1.1f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 
-static constexpr float kPathSpeed     = 1.0f;    // 巡航速度 m/s
+static constexpr float kPathSpeed     = 2.2f;    // 巡航速度 m/s
 static constexpr float kPathLookahead = 0.35f;   // 前馈距离 m，用于取前馈方向
-static constexpr float kPathAccel     = 5.0f;    // 加速度 m/s^2
-static constexpr float kPathJerk      = 15.0f;   // jerk m/s^3
+static constexpr float kPathAccel     = 18.0f;    // 加速度 m/s^2
+static constexpr float kPathJerk      = 60.0f;   // jerk m/s^3
 static constexpr float kPathBrakeDist = 0.5f;    // 距终点这么远开始线性降速 m
+static constexpr float kPathLatAccel  = 1.2f;    // 等效侧向加速度 m/s^2，越小越保守
+static constexpr float kPathAngleSpan = 0.8f;    // 转弯减速前瞻距离 m
+static constexpr float kPathAngleDead = 3.0f;    // 转向角死区，度；小于它视为直线
 
 // 写死参数的路径：每行 = {ax3, ax2, ax1, ax0, ay3, ay2, ay1, ay0}
 
@@ -115,7 +118,7 @@ enum class ChassisPathMode : uint8_t {
     RANDOM_START,       // 以启动瞬间位姿为起点
 };
 
-static constexpr ChassisPathMode kChassisPathMode = ChassisPathMode::RANDOM_START;   // ← 在这里选模式
+static constexpr ChassisPathMode kChassisPathMode = ChassisPathMode::FIXED;   // ← 在这里选模式
 
 static ControlMode last_cmd_type = ControlMode::PURELY_MANUAL;
 static float path_progress = 0.0f;              // 已走过的弧长，只进不退
@@ -170,16 +173,16 @@ void chassisTask(void *argument){
             //------------------------------------
             switch (chassis_cmd_msg.cmd_type) {
 
-                case ControlMode::AUTOMATIC     :{
+                case ControlMode::AUTOMATIC :{
                     ChassisForAuto();
                 } break;
                 case ControlMode::PURELY_MANUAL :{
                     ChassisForManual();
                 } break;
-                case ControlMode::PATH_READY    :{          // 【新增】
+                case ControlMode::PATH_READY :{        
                     ChassisForPathReady();
                 } break;
-                case ControlMode::PATH_TRACKING :{          // 【新增】
+                case ControlMode::PATH_TRACKING :{ 
                     ChassisForPathTracking();
                 } break;
 
@@ -240,6 +243,45 @@ void ChassisForPathReady(){
     SteerChassis_solver.stop();
 }
 
+// 路径在 [s0, s0+len] 内的转向角（弧度）。
+static float pathTurnAngle(float s0, float len){
+    const float total = chassis_path.getTotalLength();
+    float s1 = s0 + len;
+    if(s1 > total) s1 = total;
+
+    const HermitePath::PathTarget a = chassis_path.sample(s0);
+    const HermitePath::PathTarget b = chassis_path.sample(s1);
+
+    const float ang0 = std::atan2(a.ty, a.tx);
+    const float ang1 = std::atan2(b.ty, b.tx);
+
+    return std::fabs(math_utils::WrapAngle(ang1 - ang0, -kPI, kPI));
+}
+
+// 前方转向角 → 速度上限；
+static float cornerSpeedLimitByAngle(float s0){
+    static constexpr float kNoLimit = 1.0e6f;
+    static constexpr uint8_t kSpanNum = 3U;
+
+    const float sub_len = kPathAngleSpan / static_cast<float>(kSpanNum);
+    const float dead = kPathAngleDead * kDegToRad;
+
+    float limit = kNoLimit;
+
+    for(uint8_t i = 0U; i < kSpanNum; ++i){
+        const float a = s0 + sub_len * static_cast<float>(i);
+        const float dpsi = pathTurnAngle(a, sub_len);
+
+        if(dpsi < dead) continue;
+
+        const float v = std::sqrt(kPathLatAccel * sub_len / dpsi);   // = sqrt(a_lat / κ_avg)
+        if(v < limit) limit = v;
+    }
+
+    return limit;
+}
+
+
 void ChassisForPathTracking(){
     if(chassis_cmd_msg.cmd_type != ControlMode::PATH_TRACKING) return;
 
@@ -260,7 +302,10 @@ void ChassisForPathTracking(){
     // 剩余路程 → 收尾降速
     float speed_scale = (total_s - s_proj) / kPathBrakeDist;  //剩余距离 跟 kPathBrakeDist 的比值，用于重点前线性减速
     math_utils::Clamp(speed_scale, 0.0f, 1.0f); //剩余距离大于kPathBrakeDist时，按照原速跑
-    const float v_ref = planner_path_speed.computeOutput(kPathSpeed * speed_scale, kPathAccel);
+    const float v_end_tar = kPathSpeed * speed_scale;            
+    const float v_corner = cornerSpeedLimitByAngle(s_proj);              // 过弯限速
+    const float v_tar = (v_corner < v_end_tar) ? v_corner : v_end_tar;  
+    const float v_ref = planner_path_speed.computeOutput(v_tar, kPathAccel);   
 
     // 前馈方向取前方 L 处的切线，拐角可以提前打方向
     float s_look = s_proj + kPathLookahead;
