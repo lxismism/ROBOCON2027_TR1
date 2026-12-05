@@ -22,6 +22,18 @@ enum class ControlMode : uint8_t {
   PATH_TRACKING,  //路径跟踪运行中：x_tar/y_tar/yaw_deg 不使用
 };
 
+//用于hermite路径规划
+enum class ChassisPathId :uint8_t{
+  SKY_AREA = 0,       //从起点去天空块区
+  GROUND_AREA_1,      //从天空块区去大地块区域 1
+  CHANGE_AREA_1,      //从大地块区去交换区 1
+  GROUND_AREA_2,      //从交换区去大地块区域 2
+  CHANGE_AREA_2,      //从大地块区去交换区 2
+  BALL,               //从交换区去拿球
+  CHANGE_AREA_3,      //从拿球那地方去交换区 3
+  PATH_NUM,
+};
+
 
 struct pub_chassis_cmd{
   /**
@@ -36,7 +48,10 @@ struct pub_chassis_cmd{
       x_tar:x_tar_pos
       y_tar:y_tar_pos
       yaw_deg: yaw_target_deg
-  * 
+
+    PATH_TRACKING:
+      path_id: 选择预设路径（ChassisPathId）
+  *
   */
 
   ControlMode cmd_type;
@@ -44,7 +59,7 @@ struct pub_chassis_cmd{
   float y_tar;
   float yaw_deg;
   //float yaw_deg_speed;
-  
+  ChassisPathId path_id;
 };
 
 struct pub_chassis_FK_pose{
@@ -89,5 +104,9 @@ struct pub_vision_pose{
   float y;
   float yaw_deg;
   uint32_t timestamp_ms;
+};
+
+struct pub_chassis_path_state{
+  bool done;
 };
 

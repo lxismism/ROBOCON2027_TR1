@@ -23,7 +23,8 @@
 
 #include "ramp_planner.hpp"
 #include "hermite_path.hpp"       
-#include "math_utils.hpp"         
+#include "math_utils.hpp"
+#include <stddef.h>      
 
 
 osThreadId_t Chassis_TaskHandle;
@@ -44,6 +45,8 @@ static pub_chassis_cmd chassis_cmd_msg{};
 
 static TypedTopicSubscriber<pub_imu_data> imu_data_sub("imu_data", 8U);
 static pub_imu_data imu_data_msg{};
+static TypedTopicPublisher<pub_chassis_path_state> chassis_path_state_pub("chassis_path_state");
+static pub_chassis_path_state chassis_path_state_msg{};
 
 PID_t pid_x_pos{.Kp = 1.0f, .Ki = 0.4f, .Kd = 0.3f, 
     .IntegralLimit = 1.5f, .Maxout = 1.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
@@ -70,11 +73,16 @@ static PID_t pid_x_track{.Kp = 1.0f, .Ki = 0.0f, .Kd = 0.0f,
 static PID_t pid_y_track{.Kp = 1.0f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 
-static constexpr float kPathSpeed     = 0.3f;   // 巡航速度 m/s
-static constexpr float kPathLookahead = 0.3f;   // 前瞻距离 m，只用于取前馈方向
+static constexpr float kPathSpeed     = 1.3f;   // 巡航速度 m/s
+static constexpr float kPathLookahead = 0.41f;   // 前瞻距离 m，只用于取前馈方向
 static constexpr float kPathAccel     = 5.0f;   // 速度斜坡的加速度 m/s^2
-static constexpr float kPathJerk      = 5.0f;   // 速度斜坡的jerk m/s^3
+static constexpr float kPathJerk      = 60.0f;   // 速度斜坡的jerk m/s^3
 static constexpr float kPathBrakeDist = 0.5f;   // 距终点这么远开始线性降速 m
+static constexpr float kPathLatAccel  = 1.2f;   // 等效侧向加速度 m/s^2，越小越保守
+static constexpr float kPathAngleSpan = 0.8f;   // 转弯减速前瞻距离 m
+static constexpr float kPathAngleDead = 3.0f;    // 转向角死区，度；小于它视为直线
+static constexpr float kPathDoneSpeed = 0.2f;   // 到位速度阈值 m/s
+static constexpr float kPathDoneDist  = 0.2f;   // 到位剩余弧长阈值 m
 
 // 写死参数的路径：每行 = {ax3, ax2, ax1, ax0, ay3, ay2, ay1, ay0}
 // kChassisPathSegNum 是实际使用的段数，表的行数固定为 kMaxSegNum，多出来的行不读
@@ -83,38 +91,68 @@ static constexpr float kChassisPathCoef[HermitePath::kMaxSegNum][8] = {
     { 0.105042f, -1.106553f, -0.473089f, 0.000000f, -5.560916f, 8.496343f, 1.747472f, 0.000000f },  // 段0 (0.000,0.000) -> (-1.475,4.683)
 };
 
-// 随机起点hermite路径的预设点：第 0 个点运行时用当前位姿覆盖，剩下点按顺序填写。
-
-//坐标
-static constexpr HermitePath::Point kRandomPoints[] = {
+/*------------------------------ 以下为 路径表 ------------------------------*/
+// 每条路径：第 0 个点是起点占位，运行时用当前位姿覆盖；其余点按顺序填写
+// 下面是未填写的占位路径，到时候填实际点位时新增自己的数组并替换
+static constexpr HermitePath::Point kPathPlaceholderPoints[] = {
     {0.0f, 0.0f},       // 起点（运行时覆盖）
-    {-1.8f, 1.3f},      // 中间点
-    {-0.2f, 2.1f},      // 终点
+    {-1.8f, 1.3f},
+    {-0.2f, 2.1f},
 };
-
-//方向向量
-static constexpr HermitePath::Direction kRandomDirs[] = {
+static constexpr HermitePath::Direction kPathPlaceholderDirs[] = {
     {0.0f, 0.0f},       // 起点方向（运行时计算）
-    {0.0f, 1.0f},       // 中间点方向
-    {1.0f, 1.0f},       // 终点方向
+    {0.0f, 1.0f},
+    {1.0f, 1.0f},
+};
+// SKY_AREA：去天空块区
+static constexpr HermitePath::Point kPathSkyPoints[] = {
+    {0.0f, 0.0f},       // 起点（运行时用 vision 位姿覆盖，这里写什么都行）
+    {1.2f, 0.8f},
+    {2.0f, 2.0f},
 };
 
-static constexpr uint8_t kRandomPointNum =
-    static_cast<uint8_t>(sizeof(kRandomPoints) / sizeof(kRandomPoints[0]));
-static constexpr uint8_t kRandomDirNum =
-    static_cast<uint8_t>(sizeof(kRandomDirs) / sizeof(kRandomDirs[0]));
+static constexpr HermitePath::Direction kPathSkyDirs[] = {
+    {0.0f, 0.0f},       // 起点方向（运行时自动算，这里写什么都行）
+    {1.0f, 0.5f},
+    {0.0f, 1.0f},
+};
+/*------------------------------ 以上为 路径表 ------------------------------*/
 
-static_assert(kRandomDirNum == kRandomPointNum,
-    "Open your eyes and take a good look! The number of rows in kRandomPoints and kRandomDirs must be consistent");
-static_assert(kRandomPointNum >= 2U && kRandomPointNum <= (HermitePath::kMaxSegNum + 1U),
-    "hey guy, kRandomPointNum must be between 2 and 8 [o_o]");
+struct PathPreset{
+    const HermitePath::Point     *points;
+    const HermitePath::Direction *dirs;
+    uint8_t point_num;
+};
+
+template<typename P, typename D, size_t N>
+constexpr PathPreset makePreset(const P (&points)[N], const D (&dirs)[N]){
+    static_assert(N >= 2U && N <= (static_cast<size_t>(HermitePath::kMaxSegNum) + 1U),
+        "每条路径的点数必须在 2~8");
+    return PathPreset{points, dirs, static_cast<uint8_t>(N)};
+}
+
+static constexpr PathPreset kPathPresets[] = {
+    makePreset(kPathSkyPoints, kPathSkyDirs),   // SKY_AREA
+    makePreset(kPathPlaceholderPoints, kPathPlaceholderDirs),   // GROUND_AREA_1  待测量
+    makePreset(kPathPlaceholderPoints, kPathPlaceholderDirs),   // CHANGE_AREA_1  
+    makePreset(kPathPlaceholderPoints, kPathPlaceholderDirs),   // GROUND_AREA_2  
+    makePreset(kPathPlaceholderPoints, kPathPlaceholderDirs),   // CHANGE_AREA_2  
+    makePreset(kPathPlaceholderPoints, kPathPlaceholderDirs),   // BALL           
+    makePreset(kPathPlaceholderPoints, kPathPlaceholderDirs),   // CHANGE_AREA_3  
+};
+
+static constexpr uint8_t kPathPresetNum =
+    static_cast<uint8_t>(sizeof(kPathPresets) / sizeof(kPathPresets[0]));
+
+static_assert(kPathPresetNum == static_cast<uint8_t>(ChassisPathId::PATH_NUM),
+    "kPathPresets 的条目数必须和 ChassisPathId 一致");
 
 enum class ChassisPathMode : uint8_t {
     FIXED = 0,          // 跑写死系数的路径
     RANDOM_START,       // 以启动瞬间位姿为起点
 };
 
-static constexpr ChassisPathMode kChassisPathMode = ChassisPathMode::FIXED;   // ← 在这里选模式
+static constexpr ChassisPathMode kChassisPathMode = ChassisPathMode::RANDOM_START;   // ← 在这里选模式
 
 static ControlMode last_cmd_type = ControlMode::PURELY_MANUAL;
 static float path_progress = 0.0f;              // 已走过的弧长，只进不退
@@ -126,7 +164,7 @@ void ChassisForAuto();
 void ChassisForManual();
 void ChassisForPathReady();       
 void ChassisForPathTracking();
-void rebuildPath(); 
+void rebuildPath(uint8_t path_id);
 
 void chassisTask(void *argument){
     
@@ -155,7 +193,7 @@ void chassisTask(void *argument){
             // chassis_FK_pose_pub.Publish(vision_pose_msg);
 
             (void) chassis_cmd_sub.TryGet(&chassis_cmd_msg);
-            // 【新增】进入跟踪的瞬间，重置进度和控制器状态-------------------------
+            // 进入跟踪的瞬间，重置进度和控制器状态-------------------------
             if(chassis_cmd_msg.cmd_type != last_cmd_type){
                 if(chassis_cmd_msg.cmd_type == ControlMode::PATH_TRACKING){
                     path_progress = 0.0f;
@@ -163,7 +201,7 @@ void chassisTask(void *argument){
                     PID_Reset(&pid_y_track);
                     PID_Reset(&pid_deg_pos);
                     planner_path_speed.reset();
-                    rebuildPath(); 
+                    rebuildPath(static_cast<uint8_t>(chassis_cmd_msg.path_id));
                 }
                 last_cmd_type = chassis_cmd_msg.cmd_type;
             }
@@ -240,6 +278,44 @@ void ChassisForPathReady(){
     SteerChassis_solver.stop();
 }
 
+// 路径在 [s0, s0+len] 内的转向角（弧度）
+static float pathTurnAngle(float s0, float len){
+    const float total = chassis_path.getTotalLength();
+    float s1 = s0 + len;
+    if(s1 > total) s1 = total;
+
+    const HermitePath::PathTarget a = chassis_path.sample(s0);
+    const HermitePath::PathTarget b = chassis_path.sample(s1);
+
+    const float ang0 = std::atan2(a.ty, a.tx);
+    const float ang1 = std::atan2(b.ty, b.tx);
+
+    return std::fabs(math_utils::WrapAngle(ang1 - ang0, -kPI, kPI));
+}
+
+// 前方转向角 → 速度上限
+static float cornerSpeedLimitByAngle(float s0){
+    static constexpr float kNoLimit = 1.0e6f;
+    static constexpr uint8_t kSpanNum = 3U;
+
+    const float sub_len = kPathAngleSpan / static_cast<float>(kSpanNum);
+    const float dead = kPathAngleDead * kDegToRad;
+
+    float limit = kNoLimit;
+
+    for(uint8_t i = 0U; i < kSpanNum; ++i){
+        const float a = s0 + sub_len * static_cast<float>(i);
+        const float dpsi = pathTurnAngle(a, sub_len);
+
+        if(dpsi < dead) continue;
+
+        const float v = std::sqrt(kPathLatAccel * sub_len / dpsi);   // = sqrt(a_lat / κ_avg)
+        if(v < limit) limit = v;
+    }
+
+    return limit;
+}
+
 void ChassisForPathTracking(){
     if(chassis_cmd_msg.cmd_type != ControlMode::PATH_TRACKING) return;
 
@@ -257,10 +333,23 @@ void ChassisForPathTracking(){
     if(s_proj < path_progress) s_proj = path_progress;
     path_progress = s_proj;
 
+    // 到位判断：实际速度足够低，且离路径终点足够近
+    const ChassisTwist actual_twist = SteerChassis_solver.getChassisTwist();
+    const float actual_speed = std::sqrt(actual_twist.vx * actual_twist.vx +
+                                         actual_twist.vy * actual_twist.vy);
+    const bool done = (actual_speed < kPathDoneSpeed) && ((total_s - s_proj) < kPathDoneDist);
+    if(done != chassis_path_state_msg.done){
+        chassis_path_state_msg.done = done;
+        chassis_path_state_pub.Publish(chassis_path_state_msg);
+    }
+
     // 剩余路程 → 收尾降速
     float speed_scale = (total_s - s_proj) / kPathBrakeDist;  //剩余距离 跟 kPathBrakeDist 的比值，用于重点前线性减速
     math_utils::Clamp(speed_scale, 0.0f, 1.0f); //剩余距离大于kPathBrakeDist时，按照原速跑
-    const float v_ref = planner_path_speed.computeOutput(kPathSpeed * speed_scale, kPathAccel);
+    const float v_end_tar = kPathSpeed * speed_scale;
+    const float v_corner = cornerSpeedLimitByAngle(s_proj);              // 过弯限速
+    const float v_tar = (v_corner < v_end_tar) ? v_corner : v_end_tar;
+    const float v_ref = planner_path_speed.computeOutput(v_tar, kPathAccel);
 
     // 前馈方向取前方 L 处的切线，拐角可以提前打方向
     float s_look = s_proj + kPathLookahead;
@@ -282,18 +371,29 @@ void ChassisForPathTracking(){
     SteerChassis_solver.run(twist);
 }
 
-void rebuildPath(){
+void rebuildPath(uint8_t path_id){
+    // 新路径一开始，先把到位标志清掉并广播
+    chassis_path_state_msg.done = false;
+    chassis_path_state_pub.Publish(chassis_path_state_msg);
+
     if(kChassisPathMode == ChassisPathMode::FIXED){
         chassis_path.setCoef(kChassisPathCoef, kChassisPathSegNum);
         return;
     }
 
+    if(path_id >= kPathPresetNum){
+        chassis_path.clear();
+        return;
+    }
+
+    const PathPreset &preset = kPathPresets[path_id];
+
     HermitePath::Point points[HermitePath::kMaxSegNum + 1U]{};
     HermitePath::Direction dirs[HermitePath::kMaxSegNum + 1U]{};
 
-    for(uint8_t i = 0U; i < kRandomPointNum; ++i){
-        points[i] = kRandomPoints[i];
-        dirs[i] = kRandomDirs[i];
+    for(uint8_t i = 0U; i < preset.point_num; ++i){
+        points[i] = preset.points[i];
+        dirs[i] = preset.dirs[i];
     }
 
     // 起点用当前位姿覆盖，起点切线为：起点指向下一个点的向量（不归一化）
@@ -302,5 +402,5 @@ void rebuildPath(){
     dirs[0].x = points[1].x - points[0].x;
     dirs[0].y = points[1].y - points[0].y;
 
-    chassis_path.setPath(points, dirs, kRandomPointNum);
+    chassis_path.setPath(points, dirs, preset.point_num);
 }

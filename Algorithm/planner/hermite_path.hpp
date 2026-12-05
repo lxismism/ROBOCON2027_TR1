@@ -74,6 +74,12 @@ public:
 
     bool isValid(void) const { return (seg_num_ > 0U) && (point_num_ >= 2U); }
 
+    void clear(void){
+        seg_num_ = 0U;
+        point_num_ = 0U;
+        total_length_ = 0.0f;
+    }
+
     float getTotalLength(void) const { return total_length_; }
 
     // 按弧长 s 取点（含切线），s 会被截断到 [0, total_length_]
@@ -150,11 +156,7 @@ private:
     uint16_t point_num_{};
     float total_length_{};
 
-    void clear(void){
-        seg_num_ = 0U;
-        point_num_ = 0U;
-        total_length_ = 0.0f;
-    }
+    
 
     // 由两端点 a、b 和两处切线 m0、m1 算一段三次式的系数
     static void calcCoef(const Point &a, const Direction &m0,

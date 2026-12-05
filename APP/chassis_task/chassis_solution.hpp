@@ -187,6 +187,7 @@ public:
     }
 
     ChassisPose getChassisPose(){ return cur_world_pose_; }
+    ChassisTwist getChassisTwist(void) const { return chassis_actual_twist_; }
     float getAccX() const { return acc_x_; }
     float getAccY() const { return acc_y_; }
 
