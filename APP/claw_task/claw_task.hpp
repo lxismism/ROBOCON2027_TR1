@@ -17,5 +17,17 @@ void clawTask(void *argument);
 
 #ifdef __cplusplus
 }
+
+namespace claw1_limits {
+inline constexpr float kGripMinDeg = -140.0f;
+inline constexpr float kGripMaxDeg = 165.0f;
+}
+
+namespace claw2_limits {
+inline constexpr float kRotateMinDeg = -180.0f;
+inline constexpr float kRotateMaxDeg = 180.0f;
+inline constexpr float kGripMinDeg = -180.0f;
+inline constexpr float kGripMaxDeg = 165.0f;
+}
 #endif
 

@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include "FreeRTOS.h"
+#include "task.h"
 #include "CanBus.hpp"
 #include "MotorBase.hpp"
 #include "math_utils.hpp"
@@ -37,6 +39,17 @@ public:
                 limit_min_deg_ = limit_min_deg;
                 limit_max_deg_ = limit_max_deg;               
             }
+
+    void setMIT(float pos_deg, float kp, float kd,
+                float torque = 0.0f, float speed_deg_s = 0.0f) {
+        taskENTER_CRITICAL();
+        setDeg(pos_deg);
+        setDegSpeed(speed_deg_s);
+        setCmd(torque);
+        kp_ = kp;
+        kd_ = kd;
+        taskEXIT_CRITICAL();
+    }
 
 
     bool isEnabled() const { return is_enabled_; }
@@ -121,18 +134,30 @@ public:
         }
         send_cnt_ = 0U;
 
-        //掉线或未使能就重发使能帧，20ms一次
-        if(isOffline() || !is_enabled_){
+        taskENTER_CRITICAL();
+        const bool fault = fault_state_ != 0U;
+        const bool needs_enable = isOffline() || !is_enabled_;
+        MitCommand command{ref_deg_, ref_deg_speed_, cmd_, kp_, kd_};
+        const float feedback_deg = sum_deg_;
+        taskEXIT_CRITICAL();
+
+        // 有故障时发送停止查询状态，不清故障。正常离线时重试使能。
+        if (fault || needs_enable) {
             const uint32_t now = HAL_GetTick();
             if((now - last_enable_ms_) < kEnableIntervalMs){
                 return false;
             }
             last_enable_ms_ = now;
-            packEnableCmd(data);
+            packSystemCmd(data, fault ? kTypeStop : kTypeEnable);
             return true;
         }
 
-        packOperationCmd(data);
+        if (command.kp == 0.0f && command.kd == 0.0f &&
+            ((command.torque_nm > 0.0f && feedback_deg >= limit_max_deg_) ||
+             (command.torque_nm < 0.0f && feedback_deg <= limit_min_deg_))) {
+            command.torque_nm = 0.0f;
+        }
+        packOperationCmd(data, command);
         return true;
     }
 
@@ -142,6 +167,14 @@ protected:
     }
 
 private:
+    struct MitCommand {
+        float pos_deg;
+        float speed_deg_s;
+        float torque_nm;
+        float kp;
+        float kd;
+    };
+
     static constexpr float kPosMinRad   = -12.57f;
     static constexpr float kPosMaxRad   =  12.57f;
     static constexpr float kSpeedMinRad = -50.0f;
@@ -199,22 +232,22 @@ private:
     }
 
 
-    //组装使能帧
-    void packEnableCmd(uint8_t data[8]){
+    //组装正常停止或使能帧
+    void packSystemCmd(uint8_t data[8], uint32_t type){
         for(uint8_t i = 0; i < 8U; ++i){
             data[i] = 0U;
         }
-        tx_id_ = (kTypeEnable << 24U) | ((host_id_ & 0xFFUL) << 8U) | (id_ & 0xFFUL);
+        tx_id_ = (type << 24U) | ((host_id_ & 0xFFUL) << 8U) | (id_ & 0xFFUL);
     }
 
     //组装运控帧
-    void packOperationCmd(uint8_t data[8]){
-        math_utils::Clamp(ref_deg_, limit_min_deg_, limit_max_deg_);  //软件角度限位
-        const uint16_t raw_pos    = floatToUint(ref_deg_ * kDegToRad, kPosMinRad, kPosMaxRad);
-        const uint16_t raw_speed  = floatToUint(ref_deg_speed_ * kDegToRad, kSpeedMinRad, kSpeedMaxRad);
-        const uint16_t raw_kp     = floatToUint(kp_, kKpMin, kKpMax);
-        const uint16_t raw_kd     = floatToUint(kd_, kKdMin, kKdMax);
-        const uint16_t raw_torque = floatToUint(cmd_, kTorqueMin, kTorqueMax); //本驱动里cmd_为力矩前馈 单位：N·m
+    void packOperationCmd(uint8_t data[8], MitCommand command){
+        math_utils::Clamp(command.pos_deg, limit_min_deg_, limit_max_deg_);
+        const uint16_t raw_pos    = floatToUint(command.pos_deg * kDegToRad, kPosMinRad, kPosMaxRad);
+        const uint16_t raw_speed  = floatToUint(command.speed_deg_s * kDegToRad, kSpeedMinRad, kSpeedMaxRad);
+        const uint16_t raw_kp     = floatToUint(command.kp, kKpMin, kKpMax);
+        const uint16_t raw_kd     = floatToUint(command.kd, kKdMin, kKdMax);
+        const uint16_t raw_torque = floatToUint(command.torque_nm, kTorqueMin, kTorqueMax);
 
         data[0] = static_cast<uint8_t>(raw_pos >> 8U);
         data[1] = static_cast<uint8_t>(raw_pos & 0xFFU);

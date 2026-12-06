@@ -32,9 +32,9 @@
 #include "MotorBase.hpp"
 #include "djiMotor.hpp"
 #include "vescMotor.hpp"
-#include "htdwLegacyMotor.hpp"
+#include "htdwMoter.hpp"
 #include "robstrideMotor.hpp"
-#include "dmMotor.hpp"
+#include "claw_task.hpp"
 
 #include "topics.hpp"
 #include "topic_pool.hpp"
@@ -104,15 +104,23 @@ CanBus fdcan3_bus(hfdcan3);
 
 C620Motor rise_motor(&fdcan3_bus, 0x202, false, 0x200, false, 3591.0f / 187.0f, 20000.0f);
 
-HtdwLegacyMotor rotate_motor(&fdcan3_bus, 1, -180.0f, 180.0f, 200.0f, 1U, 5U);
+// 新版高擎的周期反馈与 MIT 控制均按夹爪任务的 5 ms 周期配置。
+static constexpr uint32_t kRotateFeedbackPeriodUs = 5000U;
+static constexpr uint8_t kRotateSendDiv = 5U;
+HtdwMotor rotate_motor(&fdcan3_bus, 1, 0.0f, 0.0f, 10.0f, -180.0f, 180.0f,
+                       kRotateFeedbackPeriodUs, kRotateSendDiv);
 
-EL05Motor grip_motor(&fdcan3_bus, 2, 0xFDU, 0.0f, 0.0f, 6.0f, -90.0f, 170.0f);
+EL05Motor grip_motor(&fdcan3_bus, 2, 0xFDU, 0.0f, 0.0f, 6.0f,
+                     claw1_limits::kGripMinDeg, claw1_limits::kGripMaxDeg);
 
 C620Motor rise2_motor(&fdcan3_bus, 0x203, false, 0x200, false, 3591.0f / 187.0f, 20000.0f);
 
-C610Motor rotate2_motor(&fdcan3_bus, 0x204, false, 0x200, false, 36.0f, 10000.0f);
+HtdwMotor rotate2_motor(&fdcan3_bus, 5, 0.0f, 0.0f, 10.0f,
+                        claw2_limits::kRotateMinDeg, claw2_limits::kRotateMaxDeg,
+                        kRotateFeedbackPeriodUs, kRotateSendDiv);
 
-DM4310Motor grip2_motor(&fdcan3_bus, 0x06, 0x06, DM4310Motor::PosWithSpeed);
+EL05Motor grip2_motor(&fdcan3_bus, 7, 0xFDU, 0.0f, 0.0f, 6.0f,
+                      claw2_limits::kGripMinDeg, claw2_limits::kGripMaxDeg);
 /*-------------------------------------fdcan3----------------------------------------*/
 
 /*-------------------------------------usart2----------------------------------------*/
@@ -208,11 +216,6 @@ void MotorsAllInit(){
     Derivative_On_Measurement | INCREATEMENT_OF_OUT | OutputFilter, 0.1f,
     20.0f, 0.0f, 0.0f, 6000.0f, 6000.0f,
     Derivative_On_Measurement, 1.0f, 0.01f);
-
-    rotate2_motor.deg_init(16.0f, 5.0f, 0.0f, 10000.0f, 10000.0f,
-    Derivative_On_Measurement | INCREATEMENT_OF_OUT, 0.1f,
-    5.0f, 0.0f, 0.0f, 5000.0f, 5000.0f,
-    NONE, 0.001f, 0.005f);
 
 }
 
@@ -507,57 +510,33 @@ void can2SendTask(void *argument){
 
 void can3SendTask(void *argument){
     TickType_t current = xTaskGetTickCount();
+    CanDevice *const extended_motors[] = {&rotate_motor, &rotate2_motor, &grip_motor, &grip2_motor};
 
     for(;;){
         {   
             rise_motor.computeOutput();
             rise2_motor.computeOutput();
-            rotate2_motor.computeOutput();
 
-            uint8_t data[8]{};
-            uint32_t motor_ids[4] = {0x202, 0x203, 0x204, 0};
-            int16_t commands[4] = {
+            const uint32_t motor_ids[2] = {0x202, 0x203};
+            const int16_t commands[2] = {
                 static_cast<int16_t>(rise_motor.cmdTrans()),
-                static_cast<int16_t>(rise2_motor.cmdTrans()),
-                static_cast<int16_t>(rotate2_motor.cmdTrans()),
-                0
+                static_cast<int16_t>(rise2_motor.cmdTrans())
             };
             CanBus::ClassicPack pack{};
             pack.type = CanBus::Type::STANDARD;
             pack.dlc = FDCAN_DLC_BYTES_8;
             pack.id = 0x200;
-            packDJIMotorCanMsg(pack.id, motor_ids, commands, 4, data);
-            for(uint8_t i = 0; i < 8U; ++i) pack.data[i] = data[i]; 
+            packDJIMotorCanMsg(pack.id, motor_ids, commands, 2U, pack.data);
 
             fdcan3_bus.addCanMsg(pack);
         }
 
-        {
-            CanBus::ClassicPack pack{};
-            if(rotate_motor.buildTx(pack.data)){
-                pack.id   = rotate_motor.getTxID();
-                pack.type = rotate_motor.getTxType();
-                pack.dlc  = rotate_motor.getTxDlc();
-                fdcan3_bus.addCanMsg(pack);
-            }
-        }
-
-        {
+        for (auto *motor : extended_motors) {
             CanBus::ClassicPack pack{};
             pack.dlc  = FDCAN_DLC_BYTES_8;
             pack.type = CanBus::Type::EXTENDED;
-            if(grip_motor.buildTx(pack.data)){
-                pack.id = grip_motor.getTxID();
-                fdcan3_bus.addCanMsg(pack);
-            }
-        }
-
-        {
-            CanBus::ClassicPack pack{};
-            pack.dlc  = FDCAN_DLC_BYTES_8;
-            pack.id   = grip2_motor.getTxID();
-            pack.type = CanBus::Type::STANDARD;
-            if(grip2_motor.buildTx(pack.data)){
+            if (motor->buildTx(pack.data)) {
+                pack.id = motor->getTxID();
                 fdcan3_bus.addCanMsg(pack);
             }
         }

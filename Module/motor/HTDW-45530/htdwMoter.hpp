@@ -11,7 +11,10 @@
 
 #pragma once
 
+#include <cmath>
 #include <cstdint>
+#include "FreeRTOS.h"
+#include "task.h"
 #include "CanBus.hpp"
 #include "MotorBase.hpp"
 #include "math_utils.hpp"
@@ -72,18 +75,38 @@ public:
                 float kd,
                 float torque = 0.0f,
                 float speed_deg_s = 0.0f) {
+        math_utils::Clamp(kp, 0.0f, static_cast<float>(kKpMax));
+        math_utils::Clamp(kd, 0.0f, static_cast<float>(kKdMax));
+
+        taskENTER_CRITICAL();
         setDeg(pos_deg);
         setDegSpeed(speed_deg_s);
         setCmd(torque);
-        math_utils::Clamp(kp, 0.0f, static_cast<float>(kKpMax));
-        math_utils::Clamp(kd, 0.0f, static_cast<float>(kKdMax));
         kp_ = kp;
         kd_ = kd;
+        position_mode_ = false;
+        taskEXIT_CRITICAL();
+    }
+
+    void setPosition(float pos_deg, float speed_limit_deg_s, float torque_limit_nm) {
+        if (!(speed_limit_deg_s > 0.0f && torque_limit_nm > 0.0f)) {
+            setMIT(pos_deg, 0.0f, 0.0f);
+            return;
+        }
+
+        taskENTER_CRITICAL();
+        setDegWithSpeed(pos_deg, speed_limit_deg_s);
+        setCmd(torque_limit_nm);
+        position_mode_ = true;
+        taskEXIT_CRITICAL();
     }
 
     uint8_t getMotorID() const { return motor_id_; }
     uint8_t getFaultState() const { return fault_state_; }
     bool isPeriodicFeedbackReady() const { return periodic_ready_; }
+    bool hasFeedback() const {
+        return has_position_feedback_ && (HAL_GetTick() - last_position_rx_tick_) <= rx_timeout_ms_;
+    }
 
     bool matchRx(const FDCAN_RxHeaderTypeDef &rx_header) const override {
         const bool frame_is_ext = (rx_header.IdType == FDCAN_EXTENDED_ID);
@@ -111,14 +134,16 @@ public:
             const int16_t raw_tqe = static_cast<int16_t>(
                 static_cast<uint16_t>(data[6]) | (static_cast<uint16_t>(data[7]) << 8U));
 
-            const float pos_rev = static_cast<float>(raw_pos) / kRxPosScale;
-            const float vel_rev_s = static_cast<float>(raw_vel) / kRxVelScale;
+            const float pos_rev = static_cast<float>(raw_pos) / kPosInt16Scale;
+            const float vel_rev_s = static_cast<float>(raw_vel) / kVelInt16Scale;
 
             sum_deg_ = pos_rev * kRevToDeg;
             single_deg_ = math_utils::WrapAngle(sum_deg_, -180.0f, 180.0f);
             deg_speed_ = vel_rev_s * kRevToDeg;
-            torque_ = static_cast<float>(raw_tqe) / kRxTqeScale;
+            torque_ = static_cast<float>(raw_tqe) / kTqeInt16Scale;
 
+            last_position_rx_tick_ = HAL_GetTick();
+            has_position_feedback_ = true;
             periodic_ready_ = true;
         } else if (data[0] == kCmdSystem) {
             if (data[1] == 0x00U) {
@@ -151,11 +176,29 @@ public:
             return true;
         }
 
-        packMitCmd(data);
+        taskENTER_CRITICAL();
+        ControlCommand command{ref_deg_, ref_deg_speed_, cmd_, kp_, kd_, position_mode_};
+        taskEXIT_CRITICAL();
+
+        math_utils::Clamp(command.pos_deg, limit_min_deg_, limit_max_deg_);
+        if (command.position_mode) {
+            packPositionCmd(data, command);
+        } else {
+            packMitCmd(data, command);
+        }
         return true;
     }
 
 private:
+    struct ControlCommand {
+        float pos_deg;
+        float speed_deg_s;
+        float torque_nm;
+        float kp;
+        float kd;
+        bool position_mode;
+    };
+
     static constexpr uint32_t kHeaderInt16 = 0x18000UL;
     static constexpr uint32_t kHeaderMit = 0x58000UL;
     static constexpr uint32_t kHeaderRx = 0x10000UL;
@@ -163,6 +206,7 @@ private:
 
     static constexpr uint8_t kCmdSystem = 0x03U;
     static constexpr uint8_t kQueryStdState = 0x0EU;
+    static constexpr uint8_t kCmdPosVelMaxTqe = 0x1FU;
 
     static constexpr float kRevToDeg = 360.0f;
 
@@ -180,10 +224,10 @@ private:
     static constexpr double kKdMin = -200.0;
     static constexpr double kKdMax = 200.0;
 
-    // 0x0E 返回帧 int16 换算系数
-    static constexpr float kRxPosScale = 10000.0f;
-    static constexpr float kRxVelScale = 4000.0f;
-    static constexpr float kRxTqeScale = 100.0f;
+    // 0x0E 反馈和 int16 位置指令使用的换算系数
+    static constexpr float kPosInt16Scale = 10000.0f;
+    static constexpr float kVelInt16Scale = 4000.0f;
+    static constexpr float kTqeInt16Scale = 100.0f;
 
     static constexpr uint32_t kMinPeriodicReturnUs = 100U;
     static constexpr uint32_t kConfigIntervalMs = 20U;
@@ -198,7 +242,10 @@ private:
     uint8_t send_cnt_{0U};
 
     uint8_t fault_state_{0U};
+    bool position_mode_{false};
     bool periodic_ready_{false};
+    bool has_position_feedback_{false};
+    uint32_t last_position_rx_tick_{0U};
     uint32_t last_cfg_ms_{0U};
 
     static uint16_t floatToUint(double x, double x_min, double x_max, uint8_t bits) {
@@ -234,20 +281,40 @@ private:
         tx_id_ = kHeaderInt16 | static_cast<uint32_t>(motor_id_);
     }
 
-    void packMitCmd(uint8_t data[8]) {
-        math_utils::Clamp(ref_deg_, limit_min_deg_, limit_max_deg_);
+    void packPositionCmd(uint8_t data[8], const ControlCommand &command) {
+        float pos = command.pos_deg * (kPosInt16Scale / kRevToDeg);
+        float vel = command.speed_deg_s * (kVelInt16Scale / kRevToDeg);
+        float tqe = command.torque_nm * kTqeInt16Scale;
+        math_utils::Clamp(pos, -32767.0f, 32767.0f);
+        math_utils::Clamp(vel, 1.0f, 32767.0f);
+        math_utils::Clamp(tqe, 1.0f, 32767.0f);
 
-        float kp = kp_;
-        float kd = kd_;
+        data[0] = kCmdPosVelMaxTqe;
+        data[1] = kQueryStdState;
+        writeInt16LE(&data[2], static_cast<int16_t>(std::lround(pos)));
+        writeInt16LE(&data[4], static_cast<int16_t>(std::lround(vel)));
+        writeInt16LE(&data[6], static_cast<int16_t>(std::lround(tqe)));
+        tx_id_ = kHeaderInt16 | static_cast<uint32_t>(motor_id_);
+    }
+
+    static void writeInt16LE(uint8_t *data, int16_t value) {
+        const uint16_t raw = static_cast<uint16_t>(value);
+        data[0] = static_cast<uint8_t>(raw);
+        data[1] = static_cast<uint8_t>(raw >> 8U);
+    }
+
+    void packMitCmd(uint8_t data[8], const ControlCommand &command) {
+        float kp = command.kp;
+        float kd = command.kd;
         math_utils::Clamp(kp, 0.0f, static_cast<float>(kKpMax));
         math_utils::Clamp(kd, 0.0f, static_cast<float>(kKdMax));
 
-        const double pos_rev = static_cast<double>(ref_deg_) / static_cast<double>(kRevToDeg);
-        const double vel_rev_s = static_cast<double>(ref_deg_speed_) / static_cast<double>(kRevToDeg);
+        const double pos_rev = static_cast<double>(command.pos_deg) / static_cast<double>(kRevToDeg);
+        const double vel_rev_s = static_cast<double>(command.speed_deg_s) / static_cast<double>(kRevToDeg);
 
         const uint16_t raw_pos = floatToUint(pos_rev, kPosMinRev, kPosMaxRev, 16U);
         const uint16_t raw_vel = floatToUint(vel_rev_s, kVelMinRevS, kVelMaxRevS, 12U);
-        const uint16_t raw_tqe = floatToUint(static_cast<double>(cmd_), kTqeMinNm, kTqeMaxNm, 12U);
+        const uint16_t raw_tqe = floatToUint(static_cast<double>(command.torque_nm), kTqeMinNm, kTqeMaxNm, 12U);
         const uint16_t raw_kp = floatToUint(static_cast<double>(kp), kKpMin, kKpMax, 12U);
         const uint16_t raw_kd = floatToUint(static_cast<double>(kd), kKdMin, kKdMax, 12U);
 
