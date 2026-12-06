@@ -45,7 +45,7 @@ PID_t pid_x_pos{.Kp = 1.0f, .Ki = 0.4f, .Kd = 0.3f,
     .IntegralLimit = 1.5f, .Maxout = 1.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 PID_t pid_y_pos{.Kp = 1.0f, .Ki = 0.4f, .Kd = 0.3f, 
     .IntegralLimit = 1.5f, .Maxout = 1.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
-PID_t pid_deg_pos{.Kp = 2.0f, .Ki = 0.1f, .Kd = 0.0f, 
+PID_t pid_deg_pos{.Kp = 2.0f, .Ki = 0.0f, .Kd = 0.1f, 
     .IntegralLimit = 720.0f, .Maxout = 720.0f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 S_RampPlanner planner_x{};
 S_RampPlanner planner_y{};
@@ -63,28 +63,42 @@ static S_RampPlanner planner_path_speed{};
 // 速度大小由前馈给定；积分项面对恒定的横向偏差会一直累积（积分饱和），破坏匀速，所以 Ki = 0。
 static PID_t pid_x_track{.Kp = 1.1f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
-static PID_t pid_y_track{.Kp = 1.1f, .Ki = 0.0f, .Kd = 0.0f,
+static PID_t pid_y_track{.Kp = 1.1f, .Ki = 0.0f, .Kd = 0.1f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 
-static constexpr float kPathSpeed     = 2.2f;    // 巡航速度 m/s
+static constexpr float kPathSpeed     = 2.0f;    // 巡航速度 m/s
 static constexpr float kPathLookahead = 0.35f;   // 前馈距离 m，用于取前馈方向
-static constexpr float kPathAccel     = 18.0f;    // 加速度 m/s^2
-static constexpr float kPathJerk      = 60.0f;   // jerk m/s^3
+static constexpr float kPathAccel     = 12.0f;    // 加速度 m/s^2
+static constexpr float kPathJerk      = 80.0f;   // jerk m/s^3
 static constexpr float kPathBrakeDist = 0.5f;    // 距终点这么远开始线性降速 m
-static constexpr float kPathLatAccel  = 1.2f;    // 等效侧向加速度 m/s^2，越小越保守
-static constexpr float kPathAngleSpan = 0.8f;    // 转弯减速前瞻距离 m
+static constexpr float kPathLatAccel  = 1.3f;    // 等效侧向加速度 m/s^2，越小越保守
+static constexpr float kPathAngleSpan = 0.6f;    // 转弯减速前瞻距离 m
 static constexpr float kPathAngleDead = 3.0f;    // 转向角死区，度；小于它视为直线
 
-// 写死参数的路径：每行 = {ax3, ax2, ax1, ax0, ay3, ay2, ay1, ay0}
+// yaw 旋转判断
+enum class YawTurnPhase : uint8_t {
+    NONE = 0,  //不转
+    START_TURN,     //路径起点转
+    END_TURN,     //终点之前转
+};
+static constexpr YawTurnPhase kYawTurnPhase = YawTurnPhase::END_TURN;  // ← 在这里选旋转模式
+static constexpr float kYawTargetDeg    = 90.0f;    // 绝对目标 yaw，世界系，[-180,180)
+static constexpr float kYawMetersPer90  = 0.6f;     // 每 90° 摊多少米，唯一的核心旋钮
+static constexpr float kYawMinPathSpeed = 0.35f;    // 窗口内最小平移速度，防死锁
+static constexpr float kYawOmegaLimit   = 180.0f;   // 输出角速度限幅 deg/s
 
-static constexpr uint8_t kChassisPathSegNum = 6U;
+static float yaw_window_start_s = 0.0f;     // 窗口起点弧长
+static float yaw_window_len     = 0.0f;     // 窗口长度 m
+static float yaw_from_deg       = 0.0f;     // 进入路径时的 yaw
+static float yaw_delta_deg      = 0.0f;     // 带符号的转角
+
+// 写死参数的路径：每行 = {ax3, ax2, ax1, ax0, ay3, ay2, ay1, ay0}
+static constexpr uint8_t kChassisPathSegNum = 4U;
 static constexpr float kChassisPathCoef[HermitePath::kMaxSegNum][8] = {
-    { 0.095186f, -0.108424f, -0.055462f, 0.000000f, 0.610557f, -0.375216f, 0.733859f, 0.000000f },  // 段0 (0.000,0.000) -> (-0.069,0.969)
-{ -0.028226f, 0.042644f, 0.003882f, -0.068700f, -0.191916f, 0.268029f, 0.531886f, 0.969200f },  // 段1 (-0.069,0.969) -> (-0.050,1.577)
-{ 0.119161f, -0.584165f, 0.006704f, -0.050400f, 0.034288f, -0.394707f, 0.734519f, 1.577200f },  // 段2 (-0.050,1.577) -> (-0.509,1.951)
-{ 0.702683f, -1.130022f, -0.547961f, -0.508700f, -0.053144f, 0.040557f, 0.032687f, 1.951300f },  // 段3 (-0.509,1.951) -> (-1.484,1.971)
-{ 0.250754f, -0.155619f, -0.441035f, -1.484000f, 0.231788f, -0.633137f, -0.028751f, 1.971400f },  // 段4 (-1.484,1.971) -> (-1.830,1.541)
-{ 0.159063f, -0.093652f, -0.000012f, -1.829900f, -0.163038f, 0.223277f, -0.639939f, 1.541300f },  // 段5 (-1.830,1.541) -> (-1.764,0.962)
+    { -0.447905f, 0.228291f, -0.273286f, 0.000000f, -3.510765f, 5.276453f, 2.197212f, 0.000000f },  // 段0 (0.000,0.000) -> (-0.493,3.963)
+{ 1.223980f, -1.964746f, -0.540134f, -0.492900f, -0.469697f, -0.450421f, 1.032318f, 3.962900f },  // 段1 (-0.493,3.963) -> (-1.774,4.075)
+{ -1.195564f, 2.140942f, -0.590079f, -1.773800f, 1.511497f, -2.286698f, -0.945099f, 4.075100f },  // 段2 (-1.774,4.075) -> (-1.419,2.355)
+{ -0.651769f, 1.060509f, 0.077460f, -1.418500f, 0.833820f, -1.212000f, -0.725120f, 2.354800f },  // 段3 (-1.419,2.355) -> (-0.932,1.252)
 };
 
 // 随机起点hermite路径的预设点：第0个点运行时用当前位姿覆盖，剩下点按顺序填写。
@@ -118,7 +132,7 @@ enum class ChassisPathMode : uint8_t {
     RANDOM_START,       // 以启动瞬间位姿为起点
 };
 
-static constexpr ChassisPathMode kChassisPathMode = ChassisPathMode::FIXED;   // ← 在这里选模式
+static constexpr ChassisPathMode kChassisPathMode = ChassisPathMode::FIXED;   // ← 在这里选hermite模式
 
 static ControlMode last_cmd_type = ControlMode::PURELY_MANUAL;
 static float path_progress = 0.0f;              // 已走过的弧长，只进不退
@@ -130,7 +144,8 @@ void ChassisForAuto();
 void ChassisForManual();
 void ChassisForPathReady();       
 void ChassisForPathTracking();
-void rebuildPath(); 
+void rebuildPath();
+void rebuildYawWindow(void);
 
 void chassisTask(void *argument){
     
@@ -167,6 +182,7 @@ void chassisTask(void *argument){
                     PID_Reset(&pid_deg_pos);
                     planner_path_speed.reset();
                     rebuildPath(); 
+                    rebuildYawWindow();
                 }
                 last_cmd_type = chassis_cmd_msg.cmd_type;
             }
@@ -281,6 +297,39 @@ static float cornerSpeedLimitByAngle(float s0){
     return limit;
 }
 
+// 窗口内 yaw 对弧长的斜率（rad/m），带符号；窗口外为 0
+static float yawSlope(float s_proj){
+    if(yaw_window_len <= 1e-6f ||
+       s_proj <= yaw_window_start_s ||
+       s_proj >= yaw_window_start_s + yaw_window_len){
+        return 0.0f;
+    }
+
+    const float u = (s_proj - yaw_window_start_s) / yaw_window_len;
+    return 30.0f * u * u * (1.0f - u) * (1.0f - u) *
+           yaw_delta_deg * kDegToRad / yaw_window_len;
+}
+
+
+// 旋转窗口内的平移速度上限：按最坏轮半径反解，保证轮速不超限
+static float yawWindowSpeedLimit(float s_proj){
+    static constexpr float kNoLimit        = 1.0e6f;
+    static constexpr float kWheelSpeedMax  = 2.25f;   // 待调整
+    static constexpr float kWheelRadiusMax = 0.334f;  // 四轮里离旋转原点最远的半径 m
+
+    if(yaw_window_len <= 1e-6f ||
+       s_proj <= yaw_window_start_s ||
+       s_proj >= yaw_window_start_s + yaw_window_len){
+        return kNoLimit;
+    }
+
+    const float slope = std::fabs(yawSlope(s_proj));
+    if(slope <= 1e-6f){
+        return kNoLimit;
+    }
+
+    return kWheelSpeedMax / (1.0f + slope * kWheelRadiusMax);
+}
 
 void ChassisForPathTracking(){
     if(chassis_cmd_msg.cmd_type != ControlMode::PATH_TRACKING) return;
@@ -304,8 +353,21 @@ void ChassisForPathTracking(){
     math_utils::Clamp(speed_scale, 0.0f, 1.0f); //剩余距离大于kPathBrakeDist时，按照原速跑
     const float v_end_tar = kPathSpeed * speed_scale;            
     const float v_corner = cornerSpeedLimitByAngle(s_proj);              // 过弯限速
-    const float v_tar = (v_corner < v_end_tar) ? v_corner : v_end_tar;  
-    const float v_ref = planner_path_speed.computeOutput(v_tar, kPathAccel);   
+    const float v_yaw = yawWindowSpeedLimit(s_proj);                     // 旋转窗口限速
+
+    float v_tar = (v_corner < v_end_tar) ? v_corner : v_end_tar;
+    if(v_yaw < v_tar){
+        v_tar = v_yaw;
+    }
+
+    // 窗口内保底：车必须还能前进，否则 s 不涨，yaw 永远转不完
+    if(s_proj > yaw_window_start_s &&
+       s_proj < yaw_window_start_s + yaw_window_len &&
+       v_tar < kYawMinPathSpeed){
+        v_tar = kYawMinPathSpeed;
+    }
+
+    const float v_ref = planner_path_speed.computeOutput(v_tar, kPathAccel);
 
     // 前馈方向取前方 L 处的切线，拐角可以提前打方向
     float s_look = s_proj + kPathLookahead;
@@ -319,10 +381,31 @@ void ChassisForPathTracking(){
     twist.vx = PID_Calculate(&pid_x_track, pose_x, ref.x, v_ref * look.tx);
     twist.vy = PID_Calculate(&pid_y_track, pose_y, ref.y, v_ref * look.ty);
 
-    // yaw 锁 0
+    // yaw 参考：窗口前保持起点角，窗口内插值，窗口后保持终点角
     const float yaw_now = chassis_FK_pose_msg.yaw_deg;
-    const float yaw_ref = yaw_now + math_utils::WrapAngle(0.0f - yaw_now, -180.0f, 180.0f);
-    twist.deg_omega = PID_Calculate(&pid_deg_pos, yaw_now, yaw_ref);
+    float yaw_ref = yaw_from_deg;                        // 默认：窗口之前 = 起点角
+
+    if(yaw_window_len > 1e-6f){
+        const float s_end = yaw_window_start_s + yaw_window_len;
+
+        if(s_proj >= s_end){
+            yaw_ref = yaw_from_deg + yaw_delta_deg;      // 窗口之后 = 终点角
+        } else if(s_proj > yaw_window_start_s){
+            const float u = (s_proj - yaw_window_start_s) / yaw_window_len;
+            const float w = u * u * u * (u * (u * 6.0f - 15.0f) + 10.0f);   // 五次 smootherstep
+            yaw_ref = yaw_from_deg + yaw_delta_deg * w;
+        }
+    }
+    yaw_ref = yaw_now + math_utils::WrapAngle(yaw_ref - yaw_now, -180.0f, 180.0f);
+
+    // 前馈：规划好的角速度 = dyaw/ds × v_ref，单位 °/s
+    const float yaw_ff = yawSlope(s_proj) * v_ref * kRadToDeg;
+    float omega_cmd = PID_Calculate(&pid_deg_pos, yaw_now, yaw_ref, yaw_ff);
+
+    math_utils::Clamp(omega_cmd, -kYawOmegaLimit, kYawOmegaLimit);
+
+    
+    twist.deg_omega = omega_cmd;
 
     SteerChassis_solver.run(twist);
 }
@@ -348,4 +431,36 @@ void rebuildPath(){
     dirs[0].y = points[1].y - points[0].y;
 
     chassis_path.setPath(points, dirs, kRandomPointNum);
+}
+
+// 计算本次路径的 yaw 旋转窗口：何时转、转多少，都在这里定
+void rebuildYawWindow(void){
+    yaw_window_start_s = 0.0f;
+    yaw_window_len     = 0.0f;
+    yaw_from_deg       = chassis_FK_pose_msg.yaw_deg;
+    yaw_delta_deg      = 0.0f;
+
+    if(kYawTurnPhase == YawTurnPhase::NONE || !chassis_path.isValid()){
+        return;
+    }
+
+    // 差角取最短方向；±180° 边界时由目标角的符号决定绕行方向
+    yaw_delta_deg = math_utils::WrapAngle(kYawTargetDeg - yaw_from_deg, -180.0f, 180.0f);
+    if(std::fabs(yaw_delta_deg) < 0.5f){
+        return;
+    }
+
+    const float total_s = chassis_path.getTotalLength();
+    float len = kYawMetersPer90 * std::fabs(yaw_delta_deg) / 90.0f;
+    if(len > total_s) len = total_s;
+
+    if(kYawTurnPhase == YawTurnPhase::START_TURN){
+        yaw_window_start_s = 0.0f;
+        yaw_window_len     = len;
+    } else {
+        float end_s = total_s - kPathBrakeDist;
+        if(end_s < 0.0f) end_s = 0.0f;
+        yaw_window_start_s = (end_s > len) ? (end_s - len) : 0.0f;
+        yaw_window_len     = end_s - yaw_window_start_s;
+    }
 }
