@@ -93,28 +93,107 @@ static constexpr float kChassisPathCoef[HermitePath::kMaxSegNum][8] = {
 
 /*------------------------------ 以下为 路径表 ------------------------------*/
 // 每条路径：第 0 个点是起点占位，运行时用当前位姿覆盖；其余点按顺序填写
-// 下面是未填写的占位路径，到时候填实际点位时新增自己的数组并替换
-static constexpr HermitePath::Point kPathPlaceholderPoints[] = {
-    {0.0f, 0.0f},       // 起点（运行时覆盖）
-    {-1.8f, 1.3f},
-    {-0.2f, 2.1f},
-};
-static constexpr HermitePath::Direction kPathPlaceholderDirs[] = {
-    {0.0f, 0.0f},       // 起点方向（运行时计算）
-    {0.0f, 1.0f},
-    {1.0f, 1.0f},
-};
-// SKY_AREA：去天空块区
-static constexpr HermitePath::Point kPathSkyPoints[] = {
+
+//启动区去天空块区
+static constexpr HermitePath::Point kPathMoveToSkyAreaPoints[] = {
     {0.0f, 0.0f},       // 起点（运行时用 vision 位姿覆盖，这里写什么都行）
-    {1.2f, 0.8f},
-    {2.0f, 2.0f},
+    {-0.85f,4.454f},
+};
+static constexpr HermitePath::Direction kPathMoveToSkyAreaDirs[] = {
+    {0.0f, 0.0f},       // 起点方向（运行时自动算，这里写什么都行）
+    {-0.85f,4.454f},
 };
 
-static constexpr HermitePath::Direction kPathSkyDirs[] = {
-    {0.0f, 0.0f},       // 起点方向（运行时自动算，这里写什么都行）
-    {1.0f, 0.5f},
-    {0.0f, 1.0f},
+//天空块区去大地块区
+static constexpr HermitePath::Point kPathMoveToGroundArea1Points[] = {
+    {-1.409f, 4.437f},
+    {-1.614f, 1.703f},
+    {-2.544f, 0.81f},
+    {-4.316f, 0.687f},
+    {-7.604f, 0.709f},
+    {-8.682f, 1.047f},
+    {-9.468f, 1.253f},
+};
+static constexpr HermitePath::Direction kPathMoveToGroundArea1Dirs[] = {
+    {-0.069f, -0.924f},
+    {-0.285f, -0.91f},
+    {-0.752f, -0.283f},
+    {-1.661f, -0.033f},
+    {-0.554f, 0.08f},
+    {-0.412f, 0.141f},
+    {-0.491f, 0.0f},
+};
+
+//大地块区去交换区
+static constexpr HermitePath::Point kPathMoveToChangeArea1Points[] = {
+    {-9.536f, 1.075f},
+    {-8.617f, 1.966f},
+    {-4.792f, 1.975f},
+};
+static constexpr HermitePath::Direction kPathMoveToChangeArea1Dirs[] = {
+    {0.319f, 1.181f},
+    {2.206f, 0.0f},
+    {2.794f, 0.0f},
+};
+
+//交换区回大地块区
+static constexpr HermitePath::Point kPathMoveToGroundArea2Points[] = {
+    {-4.633f, 1.975f},
+    {-7.836f, 1.975f},
+    {-8.982f, 1.862f},
+    {-9.536f, 1.037f},
+};
+static constexpr HermitePath::Direction kPathMoveToGroundArea2Dirs[] = {
+    {-1.011f, 0.0f},
+    {-0.705f, -0.018f},
+    {-0.332f, -0.299f},
+    {-0.197f, -0.631f},
+};
+
+//大地块区回交换区
+static constexpr HermitePath::Point kPathMoveToChangeArea2Points[] = {
+    {-9.517f, 0.766f},
+    {-8.607f, 1.881f},
+    {-7.679f, 1.975f},
+    {-4.736f, 1.975f},
+};
+static constexpr HermitePath::Direction kPathMoveToChangeArea2Dirs[] = {
+    {0.456f, 0.988f},
+    {0.634f, 0.051f},
+    {1.489f, 0.0f},
+    {1.619f, 0.0f},
+};
+
+//交换区去拿球区
+static constexpr HermitePath::Point kPathMoveToBallPoints[] = {
+    {-4.792f, 1.975f},
+    {-7.814f, 1.975f},
+    {-8.956f, 2.049f},
+    {-9.526f, 3.203f},
+    {-9.75f, 5.0f},
+};
+static constexpr HermitePath::Direction kPathMoveToBallDirs[] = {
+    {-1.581f, 0.0f},
+    {-0.892f, 0.016f},
+    {-0.348f, 0.218f},
+    {-0.15f, 0.844f},
+    {0.0f, 0.988f},
+};
+
+//拿球区区回交换区
+static constexpr HermitePath::Point kPathMoveToChangeArea3Points[] = {
+    {-9.714f, 4.506f},
+    {-9.554f, 3.006f},
+    {-9.011f, 2.069f},
+    {-7.836f, 1.975f},
+    {-4.716f, 1.975f},
+};
+static constexpr HermitePath::Direction kPathMoveToChangeArea3Dirs[] = {
+    {0.045f, -0.724f},
+    {0.197f, -0.872f},
+    {0.675f, -0.253f},
+    {1.182f, 0.0f},
+    {1.716f, 0.0f},
 };
 /*------------------------------ 以上为 路径表 ------------------------------*/
 
@@ -132,13 +211,13 @@ constexpr PathPreset makePreset(const P (&points)[N], const D (&dirs)[N]){
 }
 
 static constexpr PathPreset kPathPresets[] = {
-    makePreset(kPathSkyPoints, kPathSkyDirs),   // SKY_AREA
-    makePreset(kPathPlaceholderPoints, kPathPlaceholderDirs),   // GROUND_AREA_1  待测量
-    makePreset(kPathPlaceholderPoints, kPathPlaceholderDirs),   // CHANGE_AREA_1  
-    makePreset(kPathPlaceholderPoints, kPathPlaceholderDirs),   // GROUND_AREA_2  
-    makePreset(kPathPlaceholderPoints, kPathPlaceholderDirs),   // CHANGE_AREA_2  
-    makePreset(kPathPlaceholderPoints, kPathPlaceholderDirs),   // BALL           
-    makePreset(kPathPlaceholderPoints, kPathPlaceholderDirs),   // CHANGE_AREA_3  
+    makePreset(kPathMoveToSkyAreaPoints, kPathMoveToSkyAreaDirs),   // SKY_AREA
+    makePreset(kPathMoveToGroundArea1Points, kPathMoveToGroundArea1Dirs),   // GROUND_AREA_1  待测量
+    makePreset(kPathMoveToChangeArea1Points, kPathMoveToChangeArea1Dirs),   // CHANGE_AREA_1  
+    makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs),   // GROUND_AREA_2  
+    makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs),   // CHANGE_AREA_2  
+    makePreset(kPathMoveToBallPoints, kPathMoveToBallDirs),   // BALL           
+    makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs),   // CHANGE_AREA_3  
 };
 
 static constexpr uint8_t kPathPresetNum =
@@ -214,10 +293,10 @@ void chassisTask(void *argument){
                 case ControlMode::PURELY_MANUAL :{
                     ChassisForManual();
                 } break;
-                case ControlMode::PATH_READY    :{          // 【新增】
+                case ControlMode::PATH_READY    :{
                     ChassisForPathReady();
                 } break;
-                case ControlMode::PATH_TRACKING :{          // 【新增】
+                case ControlMode::PATH_TRACKING :{
                     ChassisForPathTracking();
                 } break;
 
