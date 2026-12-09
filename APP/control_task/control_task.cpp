@@ -350,7 +350,9 @@ void PurelyManualProcess(float dt){
     math_utils::Clamp(chassis_cmd_msg.y_tar, -Max_Chassis_cmds.y_tar, Max_Chassis_cmds.y_tar);
     math_utils::Clamp(manual_yaw_deg_speed, -Max_Chassis_cmds.yaw_deg, Max_Chassis_cmds.yaw_deg);
 
-    chassis_cmd_msg.yaw_deg += manual_yaw_deg_speed * dt;
+    //chassis_cmd_msg.yaw_deg += manual_yaw_deg_speed * dt;
+    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg + manual_yaw_deg_speed * dt;
+
 
 
 

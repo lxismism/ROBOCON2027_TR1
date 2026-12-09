@@ -78,9 +78,17 @@ public:
         seg_num_ = 0U;
         point_num_ = 0U;
         total_length_ = 0.0f;
+        for(uint8_t i = 0U; i <= kMaxSegNum; ++i){
+            point_s_[i] = 0.0f;
+        }
     }
 
     float getTotalLength(void) const { return total_length_; }
+
+    float getPointS(uint8_t i) const {
+        if(i > seg_num_) return total_length_;
+        return point_s_[i];
+    }
 
     // 按弧长 s 取点（含切线），s 会被截断到 [0, total_length_]
     PathTarget sample(float s) const {
@@ -155,7 +163,7 @@ private:
     PathPoint points_[kMaxPointNum]{};
     uint16_t point_num_{};
     float total_length_{};
-
+    float point_s_[kMaxSegNum + 1U]{};
     
 
     // 由两端点 a、b 和两处切线 m0、m1 算一段三次式的系数
@@ -198,10 +206,12 @@ private:
         float last_x = evalX(0U, 0.0f);
         float last_y = evalY(0U, 0.0f);
         pushPoint(last_x, last_y, 0.0f);
+        point_s_[0] = 0.0f;
 
         float since_last = 0.0f;
 
         for(uint8_t seg = 0U; seg < seg_num_; ++seg){
+            point_s_[seg] = points_[point_num_ - 1U].s + since_last;
             for(uint16_t i = 1U; i <= kDensePerSeg; ++i){
                 const float u = static_cast<float>(i) / static_cast<float>(kDensePerSeg);
                 const float x = evalX(seg, u);
@@ -231,5 +241,6 @@ private:
         }
 
         total_length_ = points_[point_num_ - 1U].s;
+        point_s_[seg_num_] = total_length_;
     }
 };
