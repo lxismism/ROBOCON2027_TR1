@@ -83,6 +83,7 @@ public:
         edge_at_zero_ = edge_at_zero;
     }
     void setVelocity(Velocity_t target_velocity);
+    void stop(void);                 // 原地保持：舵轮锁住当前角度，驱动轮零速
     void homing(void);
     bool IsReady(void) { return hashoming_; }
     Velocity_t getVelocity(){ return current_velocity_; }
@@ -156,6 +157,7 @@ public:
     }
 
     void run(const ChassisTwist &cmd);
+    void stop(void);
 
     void homing(void){
         for(uint8_t i = 0; i < kWheelNum; ++i){
@@ -185,6 +187,9 @@ public:
     }
 
     ChassisPose getChassisPose(){ return cur_world_pose_; }
+    ChassisTwist getChassisTwist(void) const { return chassis_actual_twist_; }
+    float getAccX() const { return acc_x_; }
+    float getAccY() const { return acc_y_; }
 
 
 
@@ -208,13 +213,18 @@ private:
         std::atan2(kx3, ky3) * kRadToDeg
     };
 
-    static constexpr std::array<float, 4> kDriveSign{1.0f, 1.0f, 1.0f, -1.0f}; //由于机械安装问题，每个轮子正转方向可能不一样，这个符号表以测试结果为准
+    static constexpr std::array<float, 4> kDriveSign{1.0f, 1.0f, -1.0f, -1.0f}; //由于机械安装问题，每个轮子正转方向可能不一样，这个符号表以测试结果为准
 
     static constexpr float kWheelMaxSpeed = 2.5f;   //最大轮速，这个跟限制底盘最大移动速度不是一回事，它是为了避免解算时算出的单个轮子速度超过电机物理极限设计的
 
     SteerWheel steerwheels_[kWheelNum]{};
     Velocity_t velocitys_[kWheelNum]{};
     ChassisTwist chassis_actual_twist_{};
+
+    float acc_x_{};       // 底盘实际 x 加速度 m/s^2
+    float acc_y_{};       // 底盘实际 y 加速度 m/s^2
+    float last_vx_{};     // 上一次的 vx，用于差分
+    float last_vy_{};     // 上一次的 vy，用于差分
 
     ChassisPose cur_world_pose_{};
     ChassisPose chassis_target_pose_{};

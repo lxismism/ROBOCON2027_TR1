@@ -72,6 +72,14 @@ void SteerWheel::setVelocity(Velocity_t target_velocity){
 }
 
 /**
+ * @brief 原地保持：目标角 = 当前累计角，驱动轮速度给 0
+ */
+void SteerWheel::stop(void){
+    dirmotor_->setDegWithSpeed(wheel_sum_deg_ * kWheelDirReduction, dirmotor_->kMaxDegSpeed);
+    drivemotor_->setDegSpeed(0.0f);
+}
+
+/**
  * @brief Homing function about single steerwheel
  * 
  */
@@ -204,6 +212,12 @@ void SteerChassis::run(const ChassisTwist &twist){
 
 }
 
+void SteerChassis::stop(void){
+    for(uint8_t i = 0; i < kWheelNum; ++i){
+        steerwheels_[i].stop();
+    }
+}
+
 void SteerChassis::ForWardKine(const pub_imu_data &imu_data){
 
     float dt = DWT_GetDeltaT(&DWT_cnt_);        //单位:s
@@ -260,11 +274,19 @@ void SteerChassis::ForWardKine(const pub_imu_data &imu_data){
 
     twist = JVehicleToWorld * JChassisToWheelPinv * JWheelsVelocity;
 
+    const float last_vx = chassis_actual_twist_.vx;   // 保存上一时刻速度，用于差分
+    const float last_vy = chassis_actual_twist_.vy;
+
     chassis_actual_twist_.vx = twist(0, 0);
     chassis_actual_twist_.vy = twist(1, 0);
     chassis_actual_twist_.deg_omega = twist(2, 0) * kRadToDeg;
 
     cur_world_pose_.x += chassis_actual_twist_.vx * dt;
     cur_world_pose_.y += chassis_actual_twist_.vy * dt;
+
+    // 加速度 = 速度变化量 / dt，再经一阶低通抑制轮速噪声
+    constexpr float kAccLpfAlpha = 0.1f;
+    acc_x_ += kAccLpfAlpha * ((chassis_actual_twist_.vx - last_vx) / dt - acc_x_);
+    acc_y_ += kAccLpfAlpha * ((chassis_actual_twist_.vy - last_vy) / dt - acc_y_);
     
 }
