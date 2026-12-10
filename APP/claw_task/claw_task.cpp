@@ -47,7 +47,7 @@ static constexpr bool kUseRotatePositionMode         = true;
 static constexpr float kRotatePositionSpeedLimitDegS = 45.0f;
 static constexpr float kRotatePositionTorqueLimitNm  = 4.0f;
 
-static constexpr float kGripHoldTorqueNm          = 2.0f;
+static constexpr float kGripHoldTorqueNm          = 1.5f;
 static constexpr float kGripContactTorqueNm       = 0.8f;
 static constexpr float kGripContactSpeedDegS      = 5.0f;
 static constexpr float kGripContactErrorDeg       = 8.0f;
@@ -129,12 +129,12 @@ void clawTask(void *argument) {
 
         // -------------------- 采集两套夹爪状态并统一发布 --------------------
         claw_state_msg.claw1.rise_ready   = (rise_motor.getLastRxTick() != 0U);
-        claw_state_msg.claw1.rotate_ready = rotate_motor.hasFeedback();
+        claw_state_msg.claw1.rotate_ready = rotate_motor.hasFeedback() && rotate_motor.getFaultState() == 0U;
         claw_state_msg.claw1.rise_deg     = rise_motor.getSumDeg();
         claw_state_msg.claw1.rotate_deg   = rotate_motor.getSumDeg();
 
-        claw_state_msg.claw2.rise_ready   = (rise2_motor.getLastRxTick() != 0U);
-        claw_state_msg.claw2.rotate_ready = rotate2_motor.hasFeedback();
+        claw_state_msg.claw2.rise_ready   = (rise2_motor.getLastRxTick() != 0U) && !rise2_motor.isOffline();
+        claw_state_msg.claw2.rotate_ready = rotate2_motor.hasFeedback() && rotate2_motor.getFaultState() == 0U;
         claw_state_msg.claw2.rise_deg     = rise2_motor.getSumDeg();
         claw_state_msg.claw2.rotate_deg   = rotate2_motor.getSumDeg();
 

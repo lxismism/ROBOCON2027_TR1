@@ -19,14 +19,14 @@ void clawTask(void *argument);
 }
 
 namespace claw1_limits {
-inline constexpr float kGripMinDeg = -140.0f;
+inline constexpr float kGripMinDeg = -160.0f;
 inline constexpr float kGripMaxDeg = 165.0f;
 }
 
 namespace claw2_limits {
-inline constexpr float kRotateMinDeg = -180.0f;
-inline constexpr float kRotateMaxDeg = 180.0f;
-inline constexpr float kGripMinDeg = -180.0f;
+inline constexpr float kRotateMinDeg = -360.0f;
+inline constexpr float kRotateMaxDeg = 360.0f;
+inline constexpr float kGripMinDeg = -210.0f;
 inline constexpr float kGripMaxDeg = 165.0f;
 }
 #endif

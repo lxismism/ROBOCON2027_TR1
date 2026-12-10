@@ -336,6 +336,7 @@ void uart3RxProcessTask(void *argument){
                     rc_data_msg.last_swE = rc_data_msg.swE;
                     rc_data_msg.swE = rc_data.swE;
                     rc_data_msg.pot = rc_data.pot;
+                    rc_data_msg.online = true;
 
                     rc_data_pub.Publish(rc_data_msg);
 
@@ -354,6 +355,7 @@ void uart3RxProcessTask(void *argument){
             rc_data_msg.swD = RC_2_Pos_SW_State_t::UP;
             rc_data_msg.swE = RC_BTN_SW_State_t::RELEASED;
             rc_data_msg.pot = 992U;
+            rc_data_msg.online = false;
 
             rc_data_pub.Publish(rc_data_msg);
         }

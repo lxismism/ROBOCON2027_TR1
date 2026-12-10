@@ -78,6 +78,7 @@ struct pub_rc_data{
   uint16_t channel_16;      //CH16
 
   RC_BTN_SW_State_t last_swE;
+  bool online;          // 仅有效遥控帧为 true，掉线时发布 false
 
 
 };  //size:30byte

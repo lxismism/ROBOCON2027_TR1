@@ -10,7 +10,7 @@
  */
 
 #include "control_task.h"
-#include "claw_task.hpp"
+#include "claw_control.hpp"
 #include "rm_pocket.hpp"
 
 #include "math_utils.hpp"
@@ -19,6 +19,8 @@
 
 #include "topics.hpp"
 #include "topic_pool.hpp"
+
+#include <cmath>
 
 osThreadId_t Control_TaskHandle;
 
@@ -31,30 +33,9 @@ static TypedTopicSubscriber<pub_chassis_FK_pose> chassis_FK_pose_sub("chassis_FK
 static pub_chassis_FK_pose chassis_FK_pose_msg{};
 
 static TypedTopicPublisher<pub_claw_cmd> claw_cmd_pub("claw_cmd");
-static pub_claw_cmd claw_cmd_msg{};
+static ClawControl claw_control{};
 static TypedTopicSubscriber<pub_claw_state> claw_state_sub("claw_state", 8U);
 static pub_claw_state claw_state_msg{};
-
-static bool rise_synced{false};
-static bool rotate_synced{false};
-static bool grip_synced{false};
-static bool rise2_synced{false};
-static bool rotate2_synced{false};
-static bool grip2_synced{false};
-
-//rise轴的速度和rotate摇杆速度和grip速度
-static constexpr float kRiseStickSpeedDegS    = 360.0f;
-static constexpr float kRotateStickSpeedDegS  = 90.0f;
-static constexpr float kGripStickSpeedDegS    = 90.0f;
-//最大角度
-static constexpr float kRotateMinDeg          = -180.0f;
-static constexpr float kRotateMaxDeg          = 180.0f;
-//rise2的速度和rotate2摇杆速度和grip2速度
-static constexpr float kRise2StickSpeedDegS   = 360.0f;
-static constexpr float kRotate2StickSpeedDegS = 90.0f;
-static constexpr float kGrip2StickSpeedDegS   = 90.0f;
-static constexpr float kRotate2Direction     = 1.0f;
-static constexpr float kGrip2Direction       = -1.0f;
 
 uint32_t dwt_cnt{};
 uint32_t rc_dwt_cnt{};        //记录上一次收到遥控器帧的时刻
@@ -86,54 +67,11 @@ ControlMode last_control_mode = ControlMode::PURELY_MANUAL;
 void RC_Data_Process(float dt);
 void AutomaticProcess(float dt);
 void PurelyManualProcess(float dt);
-void Claw_RC_Process(float dt);
 void nextStep();
 void resetStep();
 
 //为了避免冗长，这个专门用来让这个任务知晓各个机构的姿态
 void TrygetPoses();
-
-//这个为摇杆的映射，我为了不写很多次就写成这个函数
-static float mapStickAxis(uint16_t raw, float max_speed) {
-    const float val = static_cast<float>(raw);
-    if (std::abs(val - kChannelValueMid) < kJoyDeadBand) {
-        return 0.0f;
-    }
-    return math_utils::Map(val, kChannelValueMin, kChannelValueMax, -max_speed, max_speed);
-}
-
-static void syncAxisInitialPose(bool active, bool ready, bool &synced,
-                                float state_deg, float &cmd_deg,
-                                bool use_clamp = false,
-                                float min_deg = 0.0f, float max_deg = 0.0f) {
-    if (!active && !synced && ready) {
-        cmd_deg = state_deg;
-        if (use_clamp) {
-            math_utils::Clamp(cmd_deg, min_deg, max_deg);
-        }
-        synced = true;
-    }
-}
-
-static void syncClawInitialPoses() {
-    syncAxisInitialPose(claw_cmd_msg.claw1.rise_active, claw_state_msg.claw1.rise_ready,
-                        rise_synced, claw_state_msg.claw1.rise_deg, claw_cmd_msg.claw1.rise_deg);
-    syncAxisInitialPose(claw_cmd_msg.claw1.rotate_active, claw_state_msg.claw1.rotate_ready,
-                        rotate_synced, claw_state_msg.claw1.rotate_deg, claw_cmd_msg.claw1.rotate_deg,
-                        true, kRotateMinDeg, kRotateMaxDeg);
-    syncAxisInitialPose(claw_cmd_msg.claw1.grip_active, claw_state_msg.claw1.grip_ready,
-                        grip_synced, claw_state_msg.claw1.grip_deg, claw_cmd_msg.claw1.grip_deg,
-                        true, claw1_limits::kGripMinDeg, claw1_limits::kGripMaxDeg);
-
-    syncAxisInitialPose(claw_cmd_msg.claw2.rise_active, claw_state_msg.claw2.rise_ready,
-                        rise2_synced, claw_state_msg.claw2.rise_deg, claw_cmd_msg.claw2.rise_deg);
-    syncAxisInitialPose(claw_cmd_msg.claw2.rotate_active, claw_state_msg.claw2.rotate_ready,
-                        rotate2_synced, claw_state_msg.claw2.rotate_deg, claw_cmd_msg.claw2.rotate_deg,
-                        true, claw2_limits::kRotateMinDeg, claw2_limits::kRotateMaxDeg);
-    syncAxisInitialPose(claw_cmd_msg.claw2.grip_active, claw_state_msg.claw2.grip_ready,
-                        grip2_synced, claw_state_msg.claw2.grip_deg, claw_cmd_msg.claw2.grip_deg,
-                        true, claw2_limits::kGripMinDeg, claw2_limits::kGripMaxDeg);
-}
 
 void controlTask(void *argument){
 
@@ -145,7 +83,7 @@ void controlTask(void *argument){
 
         while(claw_state_sub.TryGet(&claw_state_msg)){
         }
-        syncClawInitialPoses();
+        claw_control.observeFeedback(claw_state_msg);
 
         if(dt < kMaxDt){
             if(rc_data_sub.TryGet(&rc_data_msg)){
@@ -160,8 +98,9 @@ void controlTask(void *argument){
                 }
 
                 RC_Data_Process(rc_dt);
+                const auto claw_cmd = claw_control.update(rc_data_msg, claw_state_msg, rc_dt, HAL_GetTick());
                 chassis_cmd_pub.Publish(chassis_cmd_msg);
-                claw_cmd_pub.Publish(claw_cmd_msg);
+                claw_cmd_pub.Publish(claw_cmd);
             }
         }
 
@@ -178,7 +117,6 @@ void RC_Data_Process(float dt){
     chassis_cmd_msg.cmd_type = control_mode;
 
     TrygetPoses();
-    Claw_RC_Process(dt);
 
     switch (control_mode) {
         case ControlMode::AUTOMATIC     : {
@@ -272,84 +210,8 @@ void PurelyManualProcess(float dt){
 
 } 
 
-static void updateAxisTarget(bool synced, bool &active, float &target_deg,
-                             float delta_deg, bool use_clamp = false,
-                             float min_deg = 0.0f, float max_deg = 0.0f) {
-    if (!synced) {
-        return;
-    }
-    if (!active) {
-        active = true;
-    }
-    target_deg += delta_deg;
-    if (use_clamp) {
-        math_utils::Clamp(target_deg, min_deg, max_deg);
-    }
-}
-
-static void updateGripTarget(bool synced, ClawUnitCmd &cmd, const ClawUnitState &state,
-                             float delta_deg, float min_deg, float max_deg) {
-    cmd.grip_opening = delta_deg < 0.0f;
-    if (!synced || !state.grip_ready) {
-        return;
-    }
-
-    if (state.grip_hold_state != GripHoldState::TRACKING) {
-        cmd.grip_deg = state.grip_deg;
-        math_utils::Clamp(cmd.grip_deg, min_deg, max_deg);
-        if (!cmd.grip_opening) {
-            return;
-        }
-    }
-
-    if (cmd.grip_opening && cmd.grip_deg > state.grip_deg) {
-        cmd.grip_deg = state.grip_deg;
-    }
-    updateAxisTarget(synced, cmd.grip_active, cmd.grip_deg, delta_deg, true, min_deg, max_deg);
-}
-
-void Claw_RC_Process(float dt){
-    syncClawInitialPoses();
-
-    claw_cmd_msg.claw1.grip_opening = false;
-    claw_cmd_msg.claw2.grip_opening = false;
-
-    if(rc_data_msg.swA != RC_2_Pos_SW_State_t::DOWN){
-        return;
-    }
-
-    const auto claw_selection = rc_data_msg.swB;
-    if(claw_selection == RC_3_Pos_SW_State_t::UP || claw_selection == RC_3_Pos_SW_State_t::MIDDLE){
-        updateAxisTarget(rise_synced, claw_cmd_msg.claw1.rise_active,
-                         claw_cmd_msg.claw1.rise_deg,
-                         -mapStickAxis(rc_data_msg.joyLVert, kRiseStickSpeedDegS) * dt);
-        updateAxisTarget(rotate_synced, claw_cmd_msg.claw1.rotate_active,
-                         claw_cmd_msg.claw1.rotate_deg,
-                         -mapStickAxis(rc_data_msg.joyRVert, kRotateStickSpeedDegS) * dt,
-                         true, kRotateMinDeg, kRotateMaxDeg);
-        updateGripTarget(grip_synced, claw_cmd_msg.claw1, claw_state_msg.claw1,
-                         -mapStickAxis(rc_data_msg.joyRHori, kGripStickSpeedDegS) * dt,
-                         claw1_limits::kGripMinDeg, claw1_limits::kGripMaxDeg);
-    }
-
-    if(claw_selection == RC_3_Pos_SW_State_t::DOWN || claw_selection == RC_3_Pos_SW_State_t::MIDDLE){
-        updateAxisTarget(rise2_synced, claw_cmd_msg.claw2.rise_active,
-                         claw_cmd_msg.claw2.rise_deg,
-                         mapStickAxis(rc_data_msg.joyLVert, kRise2StickSpeedDegS) * dt);
-        updateAxisTarget(rotate2_synced, claw_cmd_msg.claw2.rotate_active,
-                         claw_cmd_msg.claw2.rotate_deg,
-                         kRotate2Direction * mapStickAxis(rc_data_msg.joyRVert, kRotate2StickSpeedDegS) * dt,
-                         true, claw2_limits::kRotateMinDeg, claw2_limits::kRotateMaxDeg);
-        updateGripTarget(grip2_synced, claw_cmd_msg.claw2, claw_state_msg.claw2,
-                         kGrip2Direction * mapStickAxis(rc_data_msg.joyRHori, kGrip2StickSpeedDegS) * dt,
-                         claw2_limits::kGripMinDeg, claw2_limits::kGripMaxDeg);
-    }
-}
-
 void TrygetPoses(){
     (void)chassis_FK_pose_sub.TryGet(&chassis_FK_pose_msg);
-    while(claw_state_sub.TryGet(&claw_state_msg)){
-    }
 }
 
 void nextStep(){
