@@ -393,7 +393,7 @@ void onVisionPoseMsg(const uint8_t *data, uint8_t len, void *user){
     VisionPose::unpack(data, host_visionPose_data);
     vision_pose_msg.x = host_visionPose_data.x;
     vision_pose_msg.y = host_visionPose_data.y;
-    vision_pose_msg.yaw = host_visionPose_data.yaw;
+    vision_pose_msg.yaw_deg = host_visionPose_data.yaw;
     vision_pose_msg.timestamp_ms = host_visionPose_data.timestamp_ms;
     vision_pose_pub.Publish(vision_pose_msg);
     host_frame_ok++;

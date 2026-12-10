@@ -47,10 +47,13 @@ extern C620Motor lift_motor;
 extern PID_t pid_x_pos;        //在 chassis_task.cpp 中定义
 extern PID_t pid_y_pos;
 extern PID_t pid_deg_pos;
+extern SteerChassis SteerChassis_solver;   
 
 
-static TypedTopicSubscriber<pub_chassis_FK_pose> chassis_FK_pose_sub("chassis_FK_pose", 8U);
-static pub_chassis_FK_pose chassis_FK_pose_msg{};
+// static TypedTopicSubscriber<pub_chassis_FK_pose> chassis_FK_pose_sub("chassis_FK_pose", 8U);
+// static pub_chassis_FK_pose chassis_FK_pose_msg{};
+static TypedTopicSubscriber<pub_vision_pose> vision_pose_sub("vision_pose", 8U);
+static pub_vision_pose vision_pose_msg{};
 
 static TypedTopicSubscriber<pub_chassis_cmd> chassis_cmd_sub("chassis_cmd", 8U);
 static pub_chassis_cmd chassis_cmd_msg{};
@@ -70,7 +73,7 @@ void debug2Task(void *argument){
 
     for(;;){
 
-        (void)chassis_FK_pose_sub.TryGet(&chassis_FK_pose_msg);
+        (void)vision_pose_sub.TryGet(&vision_pose_msg);
         (void)chassis_cmd_sub.TryGet(&chassis_cmd_msg);
         printChassisCurse();
         vTaskDelayUntil(&currentTime, 20);
