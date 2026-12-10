@@ -54,14 +54,22 @@ private:
     void abort(const pub_claw_state &feedback);
     void runStep(const pub_claw_state &feedback, float dt_s, uint32_t now_ms);
 
+    //命令
     pub_claw_cmd command_{};
+    //外侧夹爪的状态
     AxisSync outer_sync_{};
+    //内侧夹爪的状态
     AxisSync inner_sync_{};
+    //当前序列
     Sequence sequence_{Sequence::None};
+    //当前步骤
     Step step_{Step::Idle};
+    //记录拨杆是否已为下一次进入相应档位做好触发准备
     bool swc_down_armed_{false};
     bool swc_up_armed_{false};
+    //是否已经确认到位并进入额外等待阶段
     bool step_settled_{false};
+    //记录本步开始、最近一次条件不满足、首次确认到位的时间
     uint32_t step_started_ms_{};
     uint32_t step_settled_ms_{};
     uint32_t last_outside_tolerance_ms_{};

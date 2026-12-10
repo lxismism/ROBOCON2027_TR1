@@ -7,34 +7,44 @@
 #include <cmath>
 
 namespace {
-//速度限制
+//升降速度限制
 constexpr float kRiseStickSpeedDegS = 360.0f;
+//旋转速度限制
 constexpr float kRotateStickSpeedDegS = 90.0f;
+//夹爪速度限制
 constexpr float kGripStickSpeedDegS = 90.0f;
 //高擎限位
 constexpr float kOuterRotateMinDeg = -180.0f;
 constexpr float kOuterRotateMaxDeg = 180.0f;
-
+//自动启动的目标角度
 constexpr float kOuterTurnDeg = 0.0f;
 constexpr float kOuterGripDeg = -150.0f;
 
 //自动化流程的参数
+//自动启动内爪的上升目标角度
 constexpr float kFirstLiftDeg = 430.0f;
 constexpr float kFinalLiftDeg = 1100.0f;
 constexpr float kInnerTurnDeg = -100.0f;
 constexpr float kInnerReturnDeg = 0.0f;
 constexpr float kInnerGripOpenDeg = -200.0f;
 
+//自动夹取大地方块的目标角度
 constexpr float kSeq2InnerLiftDeg = 1190.0f;
 constexpr float kSeq2OuterLiftDeg = -85.0f;
 constexpr float kSeq2OuterTurnDeg = -20.0f;
 constexpr float kSeq2InnerTurnDeg = 20.0f;
 
+//自动升降的最大推进速度
 constexpr float kLiftMaxRateDegS = 200.0f;
+//自动升降和自动合爪都用 20° 作为目标沿运动方向领先实测位置的阈值。
 constexpr float kMaxLeadDeg = 20.0f;
+//升降的到位容差为 5°
 constexpr float kLiftToleranceDeg = 5.0f;
+//旋转和夹爪到位容差为 3°
 constexpr float kAngleToleranceDeg = 3.0f;
+//自动升降的等待时间
 constexpr uint32_t kSettleMs = 80U;
+//自动夹取大地方块的等待时间
 constexpr uint32_t kSeq2StepIntervalMs = 1000U;
 constexpr uint32_t kStepTimeoutMs = 12000U;
 
@@ -49,7 +59,13 @@ static_assert(kSeq2OuterTurnDeg >= kOuterRotateMinDeg &&
 static_assert(kSeq2InnerTurnDeg >= claw2_limits::kRotateMinDeg &&
               kSeq2InnerTurnDeg <= claw2_limits::kRotateMaxDeg);
 
-//死区判断
+/**
+ * @brief 将摇杆通道原值换算为带方向的目标角速度。
+ *
+ * @param raw 摇杆通道原值。
+ * @param max_speed_deg_s 摇杆满量程对应的目标角速度绝对值，单位为 °/s。
+ * @return 死区内返回 0，死区外按通道量程线性映射为带符号的角速度，单位为 °/s。
+ */
 float stickSpeed(uint16_t raw, float max_speed_deg_s) {
     if (std::abs(static_cast<int>(raw) - RmPocket::kChannelValueMid) < RmPocket::kJoyDeadBand) {
         return 0.0f;
@@ -58,7 +74,16 @@ float stickSpeed(uint16_t raw, float max_speed_deg_s) {
                           RmPocket::kChannelValueMax, -max_speed_deg_s, max_speed_deg_s);
 }
 
-//检查
+/**
+ * @brief 用实测角度初始化已就绪、未激活且尚未同步的轴。
+ *
+ * @param active 轴的命令是否已激活。
+ * @param ready 轴反馈的就绪状态。
+ * @param synced 轴的同步标志，同步成功时置为 true。
+ * @param actual 轴的实测角度，单位为 °。
+ * @param target 轴的目标角度引用，同步成功时写入实测角度。
+ * @return 更新目标和同步标志后返回 true，跳过同步时返回 false。
+ */
 bool syncAxis(bool active, bool ready, bool &synced, float actual, float &target) {
     if (active || !ready || synced) {
         return false;
@@ -68,7 +93,15 @@ bool syncAxis(bool active, bool ready, bool &synced, float actual, float &target
     return true;
 }
 
-//用于抬升和翻转
+/**
+ * @brief 激活已同步的升降或翻转轴，并累加本帧的角度增量。
+ *
+ * @param synced 轴是否已完成初始同步。
+ * @param active 轴的命令激活标志，更新时置为 true。
+ * @param target 轴的目标角度引用，单位为 °。
+ * @param delta 本帧带方向的目标角度增量，单位为 °。
+ * @return 完成更新时返回 true，轴尚未同步时返回 false。
+ */
 bool moveAxis(bool synced, bool &active, float &target, float delta) {
     if (!synced) {
         return false;
@@ -78,6 +111,18 @@ bool moveAxis(bool synced, bool &active, float &target, float delta) {
     return true;
 }
 
+/**
+ * @brief 根据手动增量更新单爪的夹取目标和张开标志。
+ *
+ * @param synced 夹取轴是否已完成初始同步。
+ * @param cmd 待更新的单爪命令，包含夹取目标、激活和张开标志。
+ * @param feedback 该爪的实测夹取角度、就绪和夹持状态。
+ * @param delta_deg 本帧目标角度增量，负值张开，正值合拢，单位为 °。
+ * @param min_deg 夹取目标角度下限，单位为 °。
+ * @param max_deg 夹取目标角度上限，单位为 °。
+ *
+ * @note 处于非 TRACKING 状态时，用实测角度重设目标，收到张开请求才继续累加增量。
+ */
 void moveGrip(bool synced, ClawUnitCmd &cmd, const ClawUnitState &feedback,
               float delta_deg, float min_deg, float max_deg) {
     cmd.grip_opening = delta_deg < 0.0f;
@@ -98,27 +143,68 @@ void moveGrip(bool synced, ClawUnitCmd &cmd, const ClawUnitState &feedback,
     cmd.grip_active = true;
     cmd.grip_deg = std::clamp(cmd.grip_deg + delta_deg, min_deg, max_deg);
 }
-
+/**
+ * @brief 中止自动动作时，用当前位置重设轴目标。
+ *
+ * @param ready 轴反馈的就绪状态，用于更新激活和同步标志。
+ * @param actual 轴的实测角度，单位为 °。
+ * @param active 待更新的轴命令激活标志。
+ * @param synced 待更新的轴同步标志。
+ * @param target 待写入实测角度的目标引用，单位为 °。
+ */
 void holdAxis(bool ready, float actual, bool &active, bool &synced, float &target) {
     target = actual;
     active = ready;
     synced = ready;
 }
 
+/**
+ * @brief 判断实测角度是否落在目标角度的容差范围内。
+ *
+ * @param actual 实测角度，单位为 °。
+ * @param target 目标角度，单位为 °。
+ * @param tolerance 允许的绝对角度误差，单位为 °。
+ * @return 绝对误差小于或等于容差时返回 true，否则返回 false。
+ */
 bool reached(float actual, float target, float tolerance) {
     return std::abs(actual - target) <= tolerance;
 }
 
+/**
+ * @brief 检查下档自动流程所需的五个轴是否就绪。
+ *
+ * @param feedback 双爪反馈，用于读取外爪翻转、夹取以及内爪全部三轴的就绪状态。
+ * @return 所需的五个轴都就绪时返回 true，否则返回 false。
+ */
 bool downSequenceReady(const pub_claw_state &feedback) {
     return feedback.claw1.rotate_ready && feedback.claw1.grip_ready &&
            feedback.claw2.rise_ready && feedback.claw2.rotate_ready &&
            feedback.claw2.grip_ready;
 }
 
+/**
+ * @brief 检查上档自动流程所需的六个轴是否就绪。
+ *
+ * @param feedback 双爪反馈，用于读取外爪和内爪各轴的就绪状态。
+ * @return 外爪升降就绪且下档流程所需的五个轴也就绪时返回 true，否则返回 false。
+ */
 bool upSequenceReady(const pub_claw_state &feedback) {
     return feedback.claw1.rise_ready && downSequenceReady(feedback);
 }
 
+/**
+ * @brief 计算本帧的斜坡目标，同时限制每帧步长和运动方向上的目标领先量。
+ *
+ * @param command 当前保存的目标角度，单位为 °。
+ * @param actual 本帧实测角度，单位为 °。
+ * @param end 本次动作的终点角度，单位为 °。
+ * @param max_rate_deg_s 目标角度的最大变化率，单位为 °/s。
+ * @param max_lead_deg 沿运动方向的目标领先阈值，单位为 °。
+ * @param dt_s 本次更新的时间间隔，单位为 s。
+ * @return 本帧的新目标角度，单位为 °。剩余距离小于或等于允许步长时直接返回终点。
+ *
+ * @note 目标领先量达到阈值时暂停推进，等待实测位置追上。
+ */
 float nextRampTarget(float command, float actual, float end,
                      float max_rate_deg_s, float max_lead_deg, float dt_s) {
     const float remaining = end - command;
@@ -130,7 +216,17 @@ float nextRampTarget(float command, float actual, float end,
     }
     return command + direction * step;
 }
-
+/**
+ * @brief 更新单爪的自动合拢指令。
+ *
+ * @param cmd 待更新的单爪命令，包含夹取目标、激活和张开标志。
+ * @param actual 该爪当前的实测夹取角度和夹持状态。
+ * @param min_deg 夹取目标角度下限，单位为 °。
+ * @param max_deg 夹取目标角度上限，也是自动合拢斜坡的终点，单位为 °。
+ * @param dt_s 本次更新的时间间隔，单位为 s。
+ *
+ * @note 跟踪中向闭合上限推进目标，进入夹持或等待释放状态后将目标重设为限幅后的实测角度。
+ */
 void updateAutoGripClose(ClawUnitCmd &cmd, const ClawUnitState &actual,
                          float min_deg, float max_deg, float dt_s) {
     cmd.grip_active = true;
@@ -145,6 +241,13 @@ void updateAutoGripClose(ClawUnitCmd &cmd, const ClawUnitState &actual,
 
 }  // namespace
 
+/**
+ * @brief 用反馈同步外爪和内爪尚未初始化的轴目标。
+ *
+ * @param feedback 双爪最新反馈，包含各轴的实测角度和就绪标志。
+ *
+ * @note 同步成功后对翻转和夹取目标做限幅。
+ */
 void ClawControl::observeFeedback(const pub_claw_state &feedback) {
     auto &outer = command_.claw1;
     auto &inner = command_.claw2;
@@ -174,6 +277,15 @@ void ClawControl::observeFeedback(const pub_claw_state &feedback) {
     }
 }
 
+/**
+ * @brief 根据遥控帧和夹爪反馈更新手动或自动控制，并生成本帧双爪命令。
+ *
+ * @param rc 当前遥控数据，包含在线状态、开关档位和摇杆值。
+ * @param feedback 双爪最新反馈，用于检查就绪、到位及夹持状态。
+ * @param dt_s 本次更新的时间间隔，单位为 s。
+ * @param now_ms 当前毫秒时间，用于步骤判稳、等待和超时。
+ * @return 本帧要发布的双爪控制命令。
+ */
 pub_claw_cmd ClawControl::update(const pub_rc_data &rc, const pub_claw_state &feedback,
                                 float dt_s, uint32_t now_ms) {
     command_.claw1.grip_opening = false;
@@ -230,6 +342,13 @@ pub_claw_cmd ClawControl::update(const pub_rc_data &rc, const pub_claw_state &fe
     return command_;
 }
 
+/**
+ * @brief 在 swA 允许手动控制时，按 swB 选爪并用摇杆更新各轴目标。
+ *
+ * @param rc 当前遥控数据，包含手动开关、选爪档位和三个摇杆轴的值。
+ * @param feedback 双爪反馈，用于处理夹取轴的就绪、实测角度和夹持状态。
+ * @param dt_s 本次更新的时间间隔，单位为 s，用于把角速度换算成角度增量。
+ */
 void ClawControl::updateManual(const pub_rc_data &rc, const pub_claw_state &feedback, float dt_s) {
     if (rc.swA != RC_2_Pos_SW_State_t::DOWN) {
         return;
@@ -260,6 +379,13 @@ void ClawControl::updateManual(const pub_rc_data &rc, const pub_claw_state &feed
     }
 }
 
+/**
+ * @brief 初始化所选自动流程的轴目标，并进入第一步。
+ *
+ * @param sequence 要启动的自动流程，取 Down 或 Up。
+ * @param feedback 启动时刻的双爪反馈，为相关轴提供初始目标角度。
+ * @param now_ms 当前毫秒时间，用于初始化首步计时。
+ */
 void ClawControl::start(Sequence sequence, const pub_claw_state &feedback, uint32_t now_ms) {
     auto &outer = command_.claw1;
     auto &inner = command_.claw2;
@@ -300,6 +426,13 @@ void ClawControl::start(Sequence sequence, const pub_claw_state &feedback, uint3
     enter(Step::CloseBoth, now_ms);
 }
 
+/**
+ * @brief 中止当前自动流程，并用实测位置重设相关轴的目标。
+ *
+ * @param feedback 当前双爪反馈，用于回写目标角度和更新各轴的激活、同步标志。
+ *
+ * @note 上档流程中止时额外重设外爪升降目标，最终步骤置为 Aborted。
+ */
 void ClawControl::abort(const pub_claw_state &feedback) {
     auto &outer = command_.claw1;
     auto &inner = command_.claw2;
@@ -325,6 +458,13 @@ void ClawControl::abort(const pub_claw_state &feedback) {
     step_settled_ = false;
 }
 
+/**
+ * @brief 执行当前自动步骤，更新目标并按反馈条件决定是否切换步骤。
+ *
+ * @param feedback 本帧双爪反馈，用于读取轴位置和夹持状态。
+ * @param dt_s 本次更新的时间间隔，单位为 s，用于推进斜坡目标。
+ * @param now_ms 当前毫秒时间，用于判稳、延时和初始化下一步。
+ */
 void ClawControl::runStep(const pub_claw_state &feedback, float dt_s, uint32_t now_ms) {
     auto &outer = command_.claw1;
     auto &inner = command_.claw2;
@@ -448,10 +588,21 @@ void ClawControl::runStep(const pub_claw_state &feedback, float dt_s, uint32_t n
     }
 }
 
+/**
+ * @brief 判断自动状态机当前是否处于动作步骤。
+ *
+ * @return 执行自动动作步骤时返回 true，处于 Idle、Complete 或 Aborted 时返回 false。
+ */
 bool ClawControl::running() const {
     return step_ != Step::Idle && step_ != Step::Complete && step_ != Step::Aborted;
 }
 
+/**
+ * @brief 切换到指定步骤，并重置该步骤的超时、判稳和等待计时。
+ *
+ * @param step 要进入的步骤。
+ * @param now_ms 当前毫秒时间，用作新步骤的计时基准。
+ */
 void ClawControl::enter(Step step, uint32_t now_ms) {
     step_ = step;
     step_started_ms_ = now_ms;
@@ -460,6 +611,13 @@ void ClawControl::enter(Step step, uint32_t now_ms) {
     step_settled_ms_ = now_ms;
 }
 
+/**
+ * @brief 判断当前步骤是否达到判稳时间。
+ *
+ * @param in_tolerance 本帧到位条件是否成立，为 false 时刷新判稳基准。
+ * @param now_ms 当前毫秒时间。
+ * @return 条件成立且距入步或最近一次条件不成立已满 kSettleMs 时返回 true。
+ */
 bool ClawControl::settled(bool in_tolerance, uint32_t now_ms) {
     if (!in_tolerance) {
         last_outside_tolerance_ms_ = now_ms;
@@ -468,6 +626,16 @@ bool ClawControl::settled(bool in_tolerance, uint32_t now_ms) {
     return now_ms - last_outside_tolerance_ms_ >= kSettleMs;
 }
 
+/**
+ * @brief 首次判稳后锁存到位状态，等待指定时间再允许换步。
+ *
+ * @param in_tolerance 本帧到位条件，供首次判稳使用。
+ * @param delay_ms 首次判稳后还需等待的时间，单位为 ms。
+ * @param now_ms 当前毫秒时间。
+ * @return 已锁存到位且额外等待时间已满时返回 true，否则返回 false。
+ *
+ * @note 锁存后，后续的到位条件变化不会重新开始计时。
+ */
 bool ClawControl::readyToAdvance(bool in_tolerance, uint32_t delay_ms, uint32_t now_ms) {
     if (!step_settled_) {
         if (!settled(in_tolerance, now_ms)) {
