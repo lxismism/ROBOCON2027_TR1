@@ -32,6 +32,9 @@ static TypedTopicSubscriber<pub_vision_pose> vision_pose_sub("vision_pose", 8U);
 static pub_vision_pose vision_pose_msg{};
 static TypedTopicSubscriber<pub_chassis_path_state> chassis_path_state_sub("chassis_path_state", 8U);
 static pub_chassis_path_state chassis_path_state_msg{};
+static TypedTopicSubscriber<pub_imu_data> imu_data_sub("imu_data", 8U);
+static pub_imu_data imu_data_msg{};
+
 
 uint32_t dwt_cnt{};
 uint32_t rc_dwt_cnt{};        //记录上一次收到遥控器帧的时刻
@@ -97,6 +100,7 @@ void controlTask(void *argument){
     const float dt = DWT_GetDeltaT(&dwt_cnt);
     
     if(dt < kMaxDt){
+        (void)imu_data_sub.TryGet(&imu_data_msg);
         if(rc_data_sub.TryGet(&rc_data_msg)){
 
             float rc_dt = DWT_GetDeltaT(&rc_dwt_cnt);
@@ -350,8 +354,8 @@ void PurelyManualProcess(float dt){
     math_utils::Clamp(chassis_cmd_msg.y_tar, -Max_Chassis_cmds.y_tar, Max_Chassis_cmds.y_tar);
     math_utils::Clamp(manual_yaw_deg_speed, -Max_Chassis_cmds.yaw_deg, Max_Chassis_cmds.yaw_deg);
 
-    //chassis_cmd_msg.yaw_deg += manual_yaw_deg_speed * dt;
-    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg + manual_yaw_deg_speed * dt;
+    chassis_cmd_msg.yaw_deg += manual_yaw_deg_speed * dt;
+    //chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg + manual_yaw_deg_speed * dt;
 
 
 

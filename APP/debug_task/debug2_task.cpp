@@ -91,9 +91,9 @@ void printChassisCurse(){
     printf(
         //   "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"      //1~8   : 四个舵向电机速度环，Ref、Measure 交替
         //   "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"      //9~16  : 四个舵向电机角度环，Ref、Measure 交替
-           "%.3f,%.3f,"                                     //17~18 : 底盘角度环
-           "%.3f,%.3f,"                                     //19~20 : x位置环
-           "%.3f,%.3f,"                                  //21~22 : y位置环
+        //   "%.3f,%.3f,"                                     //17~18 : 底盘角度环
+        //   "%.3f,%.3f,"                                     //19~20 : x位置环
+        //   "%.3f,%.3f,"                                  //21~22 : y位置环
            "%.3f,%.3f,%.3f,%.3f,%.3f\r\n"
         // ,chassis_dirmotor1.getSpeedPid().Ref      //速度环目标值
         // ,chassis_dirmotor1.getSpeedPid().Measure
@@ -113,14 +113,14 @@ void printChassisCurse(){
         // ,chassis_dirmotor4.getDegPid().Ref
         // ,chassis_dirmotor4.getDegPid().Measure
 
-        ,pid_deg_pos.Ref
-        ,pid_deg_pos.Measure
+        // ,pid_deg_pos.Ref
+        // ,pid_deg_pos.Measure
 
-        ,pid_x_pos.Ref
-        ,pid_x_pos.Measure
+        // ,pid_x_pos.Ref
+        // ,pid_x_pos.Measure
 
-        ,pid_y_pos.Ref
-        ,pid_y_pos.Measure
+        // ,pid_y_pos.Ref
+        // ,pid_y_pos.Measure
 
         ,vision_pose_msg.x
         ,vision_pose_msg.y
