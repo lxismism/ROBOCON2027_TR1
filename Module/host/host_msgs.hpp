@@ -33,6 +33,24 @@ struct VisionPose {
     }
 };
 
+
+struct kfs_status {
+    enum class Status : uint8_t {
+        FullRed = 1,
+        FullBlue = 2,
+        UpBlueDownRed = 3,
+        RightBlueLeftRed = 4,
+        RightRedLeftBlue = 5,
+        UpRedDownBlue = 6,
+        Timeout = 0xDD,
+        NoResponse = 0xFF,
+    };
+
+    static constexpr uint8_t request_id = 0x04;
+    static constexpr uint8_t reply_id = 0x05;
+    static constexpr uint8_t reply_len = 1;
+};
+
 static_assert(sizeof(VisionPose) == 20U, "VisionPose的结构体大小必须是20字节");
 static_assert(offsetof(VisionPose, timestamp_ms) == 12U, "timestamp_ms偏移错");
 static_assert(offsetof(VisionPose, seq) == 16U, "seq偏移错");

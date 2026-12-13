@@ -94,6 +94,8 @@ public:
     }
 
 
+    bool isEnabled() const { return is_enabled_; }
+
 protected:
     bool isMotorOffline() const override{
         return isOffline();

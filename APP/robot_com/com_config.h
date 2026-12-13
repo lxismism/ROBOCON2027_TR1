@@ -26,7 +26,7 @@ void usbProcessTask(void *argument);
 void can1SendTask(void *argument);
 void can2SendTask(void *argument);
 void can3SendTask(void *argument);
-
+uint8_t queue_empty_host_frame(uint8_t id);
 #ifdef __cplusplus
 }
 #endif
