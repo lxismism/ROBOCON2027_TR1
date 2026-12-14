@@ -40,11 +40,10 @@ public:
         if(!is_encoder_init) {
             encoder_offset_ = encoder;
             is_encoder_init = true;
+        } else{
+            if(encoder - last_encoder_ < -4096) round_cnt_++;
+            else if(encoder - last_encoder_ > 4096) round_cnt_--;
         }
-
-        if(encoder - last_encoder_ < -4096) round_cnt_++;
-        else if(encoder - last_encoder_ > 4096) round_cnt_--;
-
         last_encoder_ = encoder;
         
         sum_deg_ = ((static_cast<float>(encoder - encoder_offset_) / 8192.0f +
@@ -75,7 +74,7 @@ private:
 
     uint16_t encoder_offset_{};
     uint16_t last_encoder_{};
-    int32_t round_cnt_;
+    int32_t round_cnt_{0};
     bool is_encoder_init = false;
     
 };
@@ -133,6 +132,8 @@ public:
 
     }
 
+    float commandCurrentMA() const { return cmd_; }
+    float feedbackCurrentMA() const { return kCurToTorque_ != 0.0f ? torque_ * 1000.0f / kCurToTorque_ : 0.0f; }
     float cmdTrans() { return cmd_ * 16384.0f / 20000.0f;}
 
 protected:

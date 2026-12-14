@@ -10,14 +10,18 @@
  */
 
 #include "control_task.h"
+#include "claw_control.hpp"
 #include "rm_pocket.hpp"
-
+#include "com_config.h"
+#include "host_msgs.hpp"
 #include "math_utils.hpp"
 
 #include "bsp_dwt.h"
 
 #include "topics.hpp"
 #include "topic_pool.hpp"
+
+#include <cmath>
 
 osThreadId_t Control_TaskHandle;
 
@@ -35,6 +39,16 @@ static pub_chassis_path_state chassis_path_state_msg{};
 static TypedTopicSubscriber<pub_imu_data> imu_data_sub("imu_data", 8U);
 static pub_imu_data imu_data_msg{};
 
+static TypedTopicSubscriber<pub_kfs_status> kfs_status_sub("kfs_status", 8U);
+
+static bool request_Kfs_Status(){
+    return queue_empty_host_frame(kfs_status::request_id) != 0U;
+}
+
+static TypedTopicPublisher<pub_claw_cmd> claw_cmd_pub("claw_cmd");
+static ClawControl claw_control{};
+static TypedTopicSubscriber<pub_claw_state> claw_state_sub("claw_state", 8U);
+static pub_claw_state claw_state_msg{};
 
 uint32_t dwt_cnt{};
 uint32_t rc_dwt_cnt{};        //记录上一次收到遥控器帧的时刻
@@ -49,6 +63,56 @@ static constexpr float kChannelValueMax = static_cast<float>(RmPocket::kChannelV
 static constexpr float kJoyDeadBand = static_cast<float>(RmPocket::kJoyDeadBand);
 
 static constexpr float kMaxDt = 0.02f;
+static uint32_t last_claw_feedback_ms{};
+static bool claw_button_armed{};
+static bool claw_button_claimed{};
+
+static bool kfsCombinationSelected(const pub_rc_data &rc){
+    return rc.online && rc.swD == RC_2_Pos_SW_State_t::UP &&
+           rc.swA == RC_2_Pos_SW_State_t::DOWN &&
+           rc.swB == RC_3_Pos_SW_State_t::MIDDLE &&
+           rc.swC == RC_3_Pos_SW_State_t::MIDDLE;
+}
+
+static bool updateClawActions(bool new_rc, float dt_s, uint32_t now_ms, float rc_dt){
+    const bool selected = kfsCombinationSelected(rc_data_msg);
+    const bool pressed = rc_data_msg.swE == RC_BTN_SW_State_t::PRESSED;
+    bool request = false;
+    bool down_press = false;
+    if (new_rc) {
+        if (!rc_data_msg.online) {
+            claw_button_armed = false;
+        } else if (!pressed) {
+            claw_button_armed = true;
+            claw_button_claimed = false;
+        } else if (claw_button_armed) {
+            claw_button_armed = false;
+            const bool manual_down = rc_data_msg.swD == RC_2_Pos_SW_State_t::UP &&
+                                     rc_data_msg.swC == RC_3_Pos_SW_State_t::DOWN;
+            const bool global_down = rc_data_msg.swD == RC_2_Pos_SW_State_t::DOWN &&
+                                     claw_control.currentAction() == ClawControl::Action::Down &&
+                                     claw_control.isBusy();
+            down_press = manual_down || global_down;
+            // 一次按键只归一个流程，松开后才能再次触发。
+            claw_button_claimed = selected || down_press;
+            request = selected;
+        }
+    }
+
+    // 每次只允许一个在途请求。保留首条回复并清空本周期的多余帧。
+    pub_kfs_status reply{};
+    const bool received = kfs_status_sub.TryGet(&reply);
+    if (received) {
+        pub_kfs_status extra{};
+        while (kfs_status_sub.TryGet(&extra)) {}
+    }
+    auto rc = rc_data_msg;
+    if (claw_button_claimed || selected) rc.swE = RC_BTN_SW_State_t::RELEASED;
+    const ClawControl::Input input{
+        new_rc, rc_dt, selected, request, now_ms - last_claw_feedback_ms, received ? &reply : nullptr, down_press
+    };
+    return claw_control.tick(input, rc, claw_state_msg, dt_s, now_ms, request_Kfs_Status);
+}
 
 enum class GlobalState : uint8_t {
     READY,  
@@ -81,6 +145,8 @@ ControlMode last_control_mode = ControlMode::PURELY_MANUAL;
 
 void RC_Data_Process(float dt);
 
+using Action = ClawControl::Action;
+
 void GlobalProcess(float dt);
 void PurelyManualProcess(float dt);
 void nextStep();
@@ -94,38 +160,61 @@ void TrygetPoses();
 void controlTask(void *argument){
 
     TickType_t current = xTaskGetTickCount();
+    bool feedback_valid = false;
 
     for(;;){
 
-    const float dt = DWT_GetDeltaT(&dwt_cnt);
-    
-    if(dt < kMaxDt){
-        (void)imu_data_sub.TryGet(&imu_data_msg);
-        if(rc_data_sub.TryGet(&rc_data_msg)){
+        const float dt = DWT_GetDeltaT(&dwt_cnt);
 
-            float rc_dt = DWT_GetDeltaT(&rc_dwt_cnt);
+        bool feedback_lost = false;
+        const bool new_feedback = claw_state_sub.TryGet(&claw_state_msg);
+        if (new_feedback) {
+            while (claw_state_sub.TryGet(&claw_state_msg)) {}
+            last_claw_feedback_ms = HAL_GetTick();
+            feedback_valid = true;
+        } else if (feedback_valid && HAL_GetTick() - last_claw_feedback_ms >= ClawControl::kFeedbackTimeoutMs) {
+            // 反馈断流只处理一次，避免手动模式沿用上次在线状态。
+            feedback_valid = false;
+            claw_state_msg = {};
+            feedback_lost = true;
+        }
+        if (new_feedback || feedback_lost) {
+            claw_control.observeFeedback(claw_state_msg);
+        }
 
-            // 第一次收到帧时 rc_dwt_cnt 还是 0，测出来是从开机到现在的总时间，
-            // 必须丢弃；帧间隔异常大（比如掉线后恢复）也丢弃，用循环周期兜底。
-            if(!rc_dt_inited || rc_dt > 0.05f){
-                rc_dt = dt;
-                rc_dt_inited = true;
-            }
-
+        const bool valid_dt = dt < kMaxDt;
+        const bool new_rc = valid_dt && rc_data_sub.TryGet(&rc_data_msg);
+        const uint32_t now_ms = HAL_GetTick();
+        float rc_dt = 0.0f;
+        if (new_rc) {
+            rc_dt = DWT_GetDeltaT(&rc_dwt_cnt);
+            if (!rc_dt_inited || rc_dt > 0.05f) rc_dt = dt;
+            rc_dt_inited = true;
+        }
+        const bool publish = updateClawActions(new_rc, valid_dt ? dt : 0.0f, now_ms, rc_dt);
+        if (valid_dt) (void)imu_data_sub.TryGet(&imu_data_msg);
+        if (new_rc) {
             RC_Data_Process(rc_dt);
+            if (control_mode == ControlMode::AUTOMATIC &&
+                (global_state == GlobalState::FAULT || global_state == GlobalState::FINISHED)) {
+                claw_control.cancelAction(claw_state_msg);
+            }
             chassis_cmd_pub.Publish(chassis_cmd_msg);
         }
+        // 相同目标也按原周期发布。反馈断流时立即发一次失效后的命令。
+        if (publish || feedback_lost) {
+            claw_cmd_pub.Publish(claw_control.command());
+        }
+
+        vTaskDelayUntil(&current, 1);
     }
-    
-    vTaskDelayUntil(&current, 1);
-}
 }
 
 void RC_Data_Process(float dt){
 
     last_control_mode = control_mode;
 
-    if(rc_data_msg.swD == RC_2_Pos_SW_State_t::DOWN){
+    if(rc_data_msg.online && rc_data_msg.swD == RC_2_Pos_SW_State_t::DOWN){
         // 拨下来：整个底盘交给整车任务状态机
         control_mode = ControlMode::AUTOMATIC;
     } else {
@@ -150,6 +239,31 @@ void RC_Data_Process(float dt){
 
 }
 
+// 在同一全局步骤中反复调用，例如 if (ClawActionStep(Action::Down)) nextStep();
+// 自定义步骤表、并行动作和单轴调用见同目录 README.md。
+// 首次启动，完成时仅返回一次 true。失败保留现场，切换手动档可复位。
+template<class Request>
+bool ClawActionStep(const Request &action) {
+    using Status = ClawControl::ActionStatus;
+    if (control_mode != ControlMode::AUTOMATIC || global_state == GlobalState::FAULT ||
+        global_state == GlobalState::FINISHED) return false;
+
+    const auto status = claw_control.actionStatus();
+    if (status == Status::Idle) {
+        if (claw_control.startAction(action)) return false;
+    } else if (claw_control.matches(action)) {
+        if (status == Status::Running) return false;
+        if (status == Status::Complete) {
+            claw_control.resetAction();
+            return true;
+        }
+    }
+
+    claw_control.cancelAction(claw_state_msg);
+    global_state = GlobalState::FAULT;
+    return false;
+}
+
 void GlobalProcess(float dt){
 
     if(last_control_mode != ControlMode::AUTOMATIC){
@@ -159,7 +273,8 @@ void GlobalProcess(float dt){
         chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;  // 防止一进手动就转向 0°
     }
 
-    const bool swE_edge = (rc_data_msg.swE == RC_BTN_SW_State_t::PRESSED) &&
+    const bool swE_edge = !claw_button_claimed &&
+                          (rc_data_msg.swE == RC_BTN_SW_State_t::PRESSED) &&
                           (rc_data_msg.last_swE == RC_BTN_SW_State_t::RELEASED);
 
     switch (global_state) {
@@ -328,6 +443,12 @@ void GlobalProcess(float dt){
 }
 
 void PurelyManualProcess(float dt){
+    if(rc_data_msg.swA == RC_2_Pos_SW_State_t::DOWN){
+        chassis_cmd_msg.x_tar = 0.0f;
+        chassis_cmd_msg.y_tar = 0.0f;
+        return;
+    }
+
     chassis_cmd_msg.x_tar = 
     std::abs(static_cast<float>(rc_data_msg.joyLHori) - kChannelValueMid) < kJoyDeadBand ? 
     0.0f :
