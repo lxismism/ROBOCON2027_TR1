@@ -52,7 +52,7 @@ PID_t pid_x_pos{.Kp = 1.0f, .Ki = 0.4f, .Kd = 0.3f,
     .IntegralLimit = 1.5f, .Maxout = 1.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 PID_t pid_y_pos{.Kp = 1.0f, .Ki = 0.4f, .Kd = 0.3f, 
     .IntegralLimit = 1.5f, .Maxout = 1.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
-PID_t pid_deg_pos{.Kp = 2.0f, .Ki = 0.0f, .Kd = 0.0f, 
+PID_t pid_deg_pos{.Kp = 5.0f, .Ki = 0.0f, .Kd = 0.3f, 
     .IntegralLimit = 720.0f, .Maxout = 720.0f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 S_RampPlanner planner_x{};
 S_RampPlanner planner_y{};
@@ -230,37 +230,55 @@ static constexpr HermitePath::Direction kPathMoveToSkyAreaDirs[] = {
     {0.85f,4.454f},
 };
 
-//天空块区去大地块区
-static constexpr HermitePath::Point kPathMoveToGroundArea1Points[] = {
-    {1.409f, 4.437f},
-    {1.614f, 1.703f},
-    {2.544f, 0.81f},
-    {4.316f, 0.687f},
-    {7.604f, 0.709f},
-    {8.682f, 1.047f},
-    {9.468f, 1.253f},
+
+//天空块去交换区 
+static constexpr HermitePath::Point kPathMoveToChangeArea1Points[] = {
+     {1.394f, 4.457f},
+    {1.657f, 2.187f},
+    {2.473f, 0.651f},
+    {5.726f, 0.513f},
+    {8.909f, 0.485f},
+    {9.393f, 1.44f},
+    {8.328f, 2.007f},
+    {4.632f, 1.994f},
 };
-static constexpr HermitePath::Direction kPathMoveToGroundArea1Dirs[] = {
-    {0.069f, -0.924f},
-    {0.285f, -0.91f},
-    {0.752f, -0.283f},
-    {1.661f, -0.033f},
-    {0.554f, 0.08f},
-    {0.412f, 0.141f},
-    {0.491f, 0.0f},
+static constexpr HermitePath::Direction kPathMoveToChangeArea1Dirs[] = {
+    {0.0f, 0.0f},
+    {0.324f, -1.177f},
+    {1.452f, -0.442f},
+    {1.149f, -0.042f},
+    {0.941f, 0.457f},
+    {-0.388f, 1.702f},
+    {-1.118f, 0.014f},
+    {-1.577f, 0.0f},
 };
 
-//大地块区去交换区
-static constexpr HermitePath::Point kPathMoveToChangeArea1Points[] = {
+//交换区去大地块区
+static constexpr HermitePath::Point kPathMoveToGroundArea1Points[] = {
+    {4.633f, 1.975f},
+    {7.836f, 1.975f},
+    {8.982f, 1.862f},
+    {9.536f, 1.037f},
+};
+static constexpr HermitePath::Direction kPathMoveToGroundArea1Dirs[] = {
+    {1.011f, 0.0f},
+    {0.705f, -0.018f},
+    {0.332f, -0.299f},
+    {0.197f, -0.631f},
+};
+
+//大地块去交换区 
+static constexpr HermitePath::Point kPathMoveToChangeArea2Points[] = {
     {9.536f, 1.075f},
     {8.617f, 1.966f},
     {4.792f, 1.975f},
 };
-static constexpr HermitePath::Direction kPathMoveToChangeArea1Dirs[] = {
+static constexpr HermitePath::Direction kPathMoveToChangeArea2Dirs[] = {
     {-0.319f, 1.181f},
     {-2.206f, 0.0f},
     {-2.794f, 0.0f},
 };
+
 
 //交换区回大地块区
 static constexpr HermitePath::Point kPathMoveToGroundArea2Points[] = {
@@ -277,13 +295,13 @@ static constexpr HermitePath::Direction kPathMoveToGroundArea2Dirs[] = {
 };
 
 //大地块区回交换区
-static constexpr HermitePath::Point kPathMoveToChangeArea2Points[] = {
+static constexpr HermitePath::Point kPathMoveToChangeArea3Points[] = {
     {9.517f, 0.766f},
     {8.607f, 1.881f},
     {7.679f, 1.975f},
     {4.736f, 1.975f},
 };
-static constexpr HermitePath::Direction kPathMoveToChangeArea2Dirs[] = {
+static constexpr HermitePath::Direction kPathMoveToChangeArea3Dirs[] = {
     {-0.456f, 0.988f},
     {-0.634f, 0.051f},
     {-1.489f, 0.0f},
@@ -307,14 +325,14 @@ static constexpr HermitePath::Direction kPathMoveToBallDirs[] = {
 };
 
 //拿球区区回交换区
-static constexpr HermitePath::Point kPathMoveToChangeArea3Points[] = {
+static constexpr HermitePath::Point kPathMoveToChangeArea4Points[] = {
     {9.714f, 4.506f},
     {9.554f, 3.006f},
     {9.011f, 2.069f},
     {7.836f, 1.975f},
     {4.716f, 1.975f},
 };
-static constexpr HermitePath::Direction kPathMoveToChangeArea3Dirs[] = {
+static constexpr HermitePath::Direction kPathMoveToChangeArea4Dirs[] = {
     {-0.045f, -0.724f},
     {-0.197f, -0.872f},
     {-0.675f, -0.253f},
@@ -342,13 +360,14 @@ constexpr PathPreset makePreset(const P (&points)[N], const D (&dirs)[N],
 
 static constexpr PathPreset kPathPresets[] = {
     // 末尾两个参数：{转的时机, 绝对目标 yaw}；不写就是 NONE、0
-    makePreset(kPathMoveToSkyAreaPoints, kPathMoveToSkyAreaDirs),   // SKY_AREA
-    makePreset(kPathMoveToGroundArea1Points, kPathMoveToGroundArea1Dirs,YawTurnPhase::START, 90.0f),   // GROUND_AREA_1
-    makePreset(kPathMoveToChangeArea1Points, kPathMoveToChangeArea1Dirs,YawTurnPhase::START, -90.0f),   // CHANGE_AREA_1
-    makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs,YawTurnPhase::END, 90.0f),   // GROUND_AREA_2
-    makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs,YawTurnPhase::START, -90.0f),   // CHANGE_AREA_2
-    makePreset(kPathMoveToBallPoints, kPathMoveToBallDirs,YawTurnPhase::END, 0.0f),   // BALL
-    makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs,YawTurnPhase::START, -90.0f),   // CHANGE_AREA_3
+    makePreset(kPathMoveToSkyAreaPoints,     kPathMoveToSkyAreaDirs),                                       // 0 SKY_AREA
+    makePreset(kPathMoveToChangeArea1Points, kPathMoveToChangeArea1Dirs, YawTurnPhase::START, -90.0f),      // 1 CHANGE_AREA_1  ← yaw 待重定
+    makePreset(kPathMoveToGroundArea1Points, kPathMoveToGroundArea1Dirs, YawTurnPhase::START,  90.0f),      // 2 GROUND_AREA_1  ← yaw 待重定
+    makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs, YawTurnPhase::START, -90.0f),      // 3 CHANGE_AREA_2
+    makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs, YawTurnPhase::END,    90.0f),      // 4 GROUND_AREA_2
+    makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, -90.0f),      // 5 CHANGE_AREA_3
+    makePreset(kPathMoveToBallPoints,        kPathMoveToBallDirs,        YawTurnPhase::END,     0.0f),      // 6 BALL
+    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, -90.0f),      // 7 CHANGE_AREA_4
 };
 
 static constexpr uint8_t kPathPresetNum =
