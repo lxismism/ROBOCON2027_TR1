@@ -25,12 +25,13 @@ enum class ControlMode : uint8_t {
 //用于hermite路径规划
 enum class ChassisPathId :uint8_t{
   SKY_AREA = 0,       //从起点去天空块区
-  GROUND_AREA_1,      //从天空块区去大地块区域 1
-  CHANGE_AREA_1,      //从大地块区去交换区 1
-  GROUND_AREA_2,      //从交换区去大地块区域 2
+  CHANGE_AREA_1,      //从天空块区去交换区 1
+  GROUND_AREA_1,      //从交换区去大地块区域 1
   CHANGE_AREA_2,      //从大地块区去交换区 2
+  GROUND_AREA_2,      //从交换区去大地块区域 2
+  CHANGE_AREA_3,      //从大地块区去交换区 3
   BALL,               //从交换区去拿球
-  CHANGE_AREA_3,      //从拿球那地方去交换区 3
+  CHANGE_AREA_4,      //从拿球那地方去交换区 4
   PATH_NUM,
 };
 

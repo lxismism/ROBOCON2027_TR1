@@ -118,17 +118,19 @@ enum class GlobalState : uint8_t {
     READY,  
     MOVE_TO_SKY_AREA,       //去天空块区域
     PICK_SKY_BLOCK,         //拿2天空块
-    MOVE_TO_GROUND_AREA_1,  //去大地块区域
-    PICK_GROUND_ONE_BLOCK,  //拿1大地块
     MOVE_TO_CHANGE_AREA_1,  //去交换区
-    PUT_DOWM_1,             //放下2天空1大地块
-    MOVE_TO_GROUND_AREA_2,  //再次去大地块区域
-    PICK_TWO_GROUND_BLOCK,  //拿2大地块
+    PUT_DOWM_1,             //放下2天空
+    MOVE_TO_GROUND_AREA_1,  //去大地块区域
+    PICK_TWO_GROUND_BLOCK_1,  //拿2大地块
     MOVE_TO_CHANGE_AREA_2,  //去交换区
     PUT_DOWM_2,             //放下2大地
+    MOVE_TO_GROUND_AREA_2,  //去大地块区域
+    PICK_TWO_GROUND_BLOCK_2,  //拿2大地块
+    MOVE_TO_CHANGE_AREA_3,  //去交换区
+    PUT_DOWM_3,             //放下2大地
     MOVE_TO_BALL,           //去拿球
     PICK_BALL,              //夹球
-    MOVE_TO_CHANGE_AREA_3,  //去交换区
+    MOVE_TO_CHANGE_AREA_4,  //去交换区
     PUT_DOWM_BALL,          //放下球
     FINISHED,               // 任务完成
     FAULT,                  // 异常
@@ -308,25 +310,6 @@ void GlobalProcess(float dt){
             if(swE_edge){ nextStep(); }
         } break;
 
-        case GlobalState::MOVE_TO_GROUND_AREA_1 : {
-            if(!fine_tune_latch){
-                if(PathMoveStep(ChassisPathId::GROUND_AREA_1)){
-                    fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
-                }
-            } else {
-                chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
-                PurelyManualProcess(dt);
-                if(swE_edge){ nextStep(); }
-            }
-        } break;
-
-        case GlobalState::PICK_GROUND_ONE_BLOCK : {
-            chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
-            PurelyManualProcess(dt);
-            // TODO 机构：取1大地块
-            if(swE_edge){ nextStep(); }
-        } break;
 
         case GlobalState::MOVE_TO_CHANGE_AREA_1 : {
             if(!fine_tune_latch){
@@ -344,13 +327,13 @@ void GlobalProcess(float dt){
         case GlobalState::PUT_DOWM_1 : {
             chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
             PurelyManualProcess(dt);
-            // TODO 机构：放下2天空+1大地
+            // TODO 机构：放下2天空
             if(swE_edge){ nextStep(); }
         } break;
 
-        case GlobalState::MOVE_TO_GROUND_AREA_2 : {
+         case GlobalState::MOVE_TO_GROUND_AREA_1 : {
             if(!fine_tune_latch){
-                if(PathMoveStep(ChassisPathId::GROUND_AREA_2)){
+                if(PathMoveStep(ChassisPathId::GROUND_AREA_1)){
                     fine_tune_latch = true;
                     chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
                 }
@@ -361,7 +344,7 @@ void GlobalProcess(float dt){
             }
         } break;
 
-        case GlobalState::PICK_TWO_GROUND_BLOCK : {
+        case GlobalState::PICK_TWO_GROUND_BLOCK_1 : {
             chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
             PurelyManualProcess(dt);
             // TODO 机构：取2大地块
@@ -388,6 +371,46 @@ void GlobalProcess(float dt){
             if(swE_edge){ nextStep(); }
         } break;
 
+        case GlobalState::MOVE_TO_GROUND_AREA_2 : {
+            if(!fine_tune_latch){
+                if(PathMoveStep(ChassisPathId::GROUND_AREA_2)){
+                    fine_tune_latch = true;
+                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+                }
+            } else {
+                chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+                PurelyManualProcess(dt);
+                if(swE_edge){ nextStep(); }
+            }
+        } break;
+
+        case GlobalState::PICK_TWO_GROUND_BLOCK_2 : {
+            chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            PurelyManualProcess(dt);
+            // TODO 机构：取2大地块
+            if(swE_edge){ nextStep(); }
+        } break;
+
+        case GlobalState::MOVE_TO_CHANGE_AREA_3 : {
+            if(!fine_tune_latch){
+                if(PathMoveStep(ChassisPathId::CHANGE_AREA_3)){
+                    fine_tune_latch = true;
+                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+                }
+            } else {
+                chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+                PurelyManualProcess(dt);
+                if(swE_edge){ nextStep(); }
+            }
+        } break;
+
+        case GlobalState::PUT_DOWM_3 : {
+            chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            PurelyManualProcess(dt);
+            // TODO 机构：放下2大地块
+            if(swE_edge){ nextStep(); }
+        } break;
+
         case GlobalState::MOVE_TO_BALL : {
             if(!fine_tune_latch){
                 if(PathMoveStep(ChassisPathId::BALL)){
@@ -408,9 +431,9 @@ void GlobalProcess(float dt){
             if(swE_edge){ nextStep(); }
         } break;
 
-        case GlobalState::MOVE_TO_CHANGE_AREA_3 : {
+        case GlobalState::MOVE_TO_CHANGE_AREA_4 : {
             if(!fine_tune_latch){
-                if(PathMoveStep(ChassisPathId::CHANGE_AREA_3)){
+                if(PathMoveStep(ChassisPathId::CHANGE_AREA_4)){
                     fine_tune_latch = true;
                     chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
                 }
