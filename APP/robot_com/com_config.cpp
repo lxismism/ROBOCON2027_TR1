@@ -115,7 +115,7 @@ C620Motor rise_motor(&fdcan3_bus, 0x202, false, 0x200, false, 3591.0f / 187.0f, 
 
 // 新版高擎的周期反馈与 MIT 控制均按夹爪任务的 5 ms 周期配置。
 static constexpr uint32_t kRotateFeedbackPeriodUs = 5000U;
-static constexpr uint8_t kRotateSendDiv = 5U;
+static constexpr uint8_t kRotateSendDiv = 1U;  // CAN3 task schedules each motor every 5 ms.
 HtdwMotor rotate_motor(&fdcan3_bus, 1, 0.0f, 0.0f, 10.0f, -180.0f, 180.0f,
                        kRotateFeedbackPeriodUs, kRotateSendDiv);
 
@@ -600,7 +600,10 @@ void can2SendTask(void *argument){
         for(uint8_t i = 0; i < 8; ++i) pack.data[i] = data[i];
         fdcan2_bus.addCanMsg(pack);
 
-        {
+        // Steering stays at 1 kHz. Alternate the two grippers at 500 Hz each.
+        if (send_tail) {
+            sendTailGrip();
+        } else {
             const ClawUnitCmd middle = getMiddleClawCommand();
             CanBus::ClassicPack middle_pack{};
             middle_pack.id = middle_grip_motor.getTxID();
@@ -619,7 +622,6 @@ void can2SendTask(void *argument){
             }
         }
 
-        if (send_tail) sendTailGrip();  // 500 Hz, independent of steering.
         send_tail = !send_tail;
 
         vTaskDelayUntil(&current, 1);
@@ -632,8 +634,9 @@ void can2SendTask(void *argument){
 
 void can3SendTask(void *argument){
     TickType_t current = xTaskGetTickCount();
-    CanDevice *const extended_motors[] = {&rotate_motor, &rotate2_motor, &grip_motor, &grip2_motor};
-
+    // Send DJI every 1 ms and stagger the extended motors at 200 Hz each.
+    CanDevice *const slots[] = {&grip_motor, &rotate_motor, nullptr, &grip2_motor, &rotate2_motor};
+    uint8_t phase = 0;
     // CAN3 shares one 0x200 frame across all four DJI motors.
     const uint32_t motor_ids[4] = {
         middle_rise_motor.getID(), rise_motor.getID(),
@@ -665,11 +668,10 @@ void can3SendTask(void *argument){
             pack.dlc = FDCAN_DLC_BYTES_8;
             pack.id = 0x200;
             packDJIMotorCanMsg(pack.id, motor_ids, commands, 4U, pack.data);
-
             fdcan3_bus.addCanMsg(pack);
         }
 
-        for (auto *motor : extended_motors) {
+        if (auto *motor = slots[phase]) {
             CanBus::ClassicPack pack{};
             pack.dlc  = FDCAN_DLC_BYTES_8;
             pack.type = CanBus::Type::EXTENDED;
@@ -679,6 +681,7 @@ void can3SendTask(void *argument){
             }
         }
 
+        if (++phase == 5U) phase = 0;
         vTaskDelayUntil(&current, 1);
         
     }
