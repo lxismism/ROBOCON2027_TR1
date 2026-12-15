@@ -117,7 +117,8 @@ static bool updateClawActions(bool new_rc, float dt_s, uint32_t now_ms, float rc
 enum class GlobalState : uint8_t {
     READY,  
     MOVE_TO_SKY_AREA,       //去天空块区域
-    PICK_SKY_BLOCK,         //拿2天空块
+    PICK_SKY_BLOCK_1,         //拿第一个天空块
+    PICK_SKY_BLOCK_2,         //拿第二个天空块
     MOVE_TO_CHANGE_AREA_1,  //去交换区
     PUT_DOWM_1,             //放下2天空
     MOVE_TO_GROUND_AREA_1,  //去大地块区域
@@ -303,10 +304,18 @@ void GlobalProcess(float dt){
             }
         } break;
 
-        case GlobalState::PICK_SKY_BLOCK : {
+        //这里夹取完第一个天空块需要手动把底盘开去第二个天空块前，然后按swE开始夹取第二个天空块
+        case GlobalState::PICK_SKY_BLOCK_1 : {
             chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
             PurelyManualProcess(dt);          // 夹取时也能微调
-            // TODO 机构：取2天空块
+            // TODO 机构：取第一个天空块
+            if(swE_edge){ nextStep(); }
+        } break;
+
+        case GlobalState::PICK_SKY_BLOCK_2 : {
+            chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            PurelyManualProcess(dt);          // 夹取时也能微调
+            // TODO 机构：取第二个天空块
             if(swE_edge){ nextStep(); }
         } break;
 
