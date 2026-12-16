@@ -128,12 +128,7 @@ public:
             return buildIdChangeTx(data);
         }
 
-        //发送分频：can3SendTask 每 1ms 调一次，每2ms次真正发一帧
-        if(++send_cnt_ < kSendDiv){
-            return false;
-        }
-        send_cnt_ = 0U;
-
+        // The bus task schedules transmissions. Keep protocol retry timers below.
         taskENTER_CRITICAL();
         const bool fault = fault_state_ != 0U;
         const bool needs_enable = isOffline() || !is_enabled_;
@@ -197,7 +192,6 @@ private:
     static constexpr uint8_t kModeRun = 2U;
     static constexpr uint32_t kEnableIntervalMs = 20U;
     static constexpr uint32_t kIdChgIntervalMs  = 30U;
-    static constexpr uint8_t kSendDiv = 2U;
 
     enum class IdChangeState : uint8_t {
         IDLE = 0,
@@ -215,7 +209,6 @@ private:
     uint8_t fault_state_{0U};
     bool is_enabled_{false};
     uint32_t last_enable_ms_{0U};
-    uint8_t send_cnt_{0U};
     mutable uint32_t rx_id_{0U};
 
     IdChangeState id_chg_state_{IdChangeState::IDLE};
