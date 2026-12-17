@@ -361,13 +361,13 @@ constexpr PathPreset makePreset(const P (&points)[N], const D (&dirs)[N],
 static constexpr PathPreset kPathPresets[] = {
     // 末尾两个参数：{转的时机, 绝对目标 yaw}；不写就是 NONE、0
     makePreset(kPathMoveToSkyAreaPoints,     kPathMoveToSkyAreaDirs),                                       // 0 SKY_AREA
-    makePreset(kPathMoveToChangeArea1Points, kPathMoveToChangeArea1Dirs, YawTurnPhase::START, -90.0f),      // 1 CHANGE_AREA_1  ← yaw 待重定
-    makePreset(kPathMoveToGroundArea1Points, kPathMoveToGroundArea1Dirs, YawTurnPhase::START,  90.0f),      // 2 GROUND_AREA_1  ← yaw 待重定
-    makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs, YawTurnPhase::START, -90.0f),      // 3 CHANGE_AREA_2
-    makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs, YawTurnPhase::END,    90.0f),      // 4 GROUND_AREA_2
-    makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, -90.0f),      // 5 CHANGE_AREA_3
+    makePreset(kPathMoveToChangeArea1Points, kPathMoveToChangeArea1Dirs, YawTurnPhase::START, 90.0f),      // 1 CHANGE_AREA_1  ← yaw 待重定
+    makePreset(kPathMoveToGroundArea1Points, kPathMoveToGroundArea1Dirs, YawTurnPhase::START,  -90.0f),      // 2 GROUND_AREA_1  ← yaw 待重定
+    makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs, YawTurnPhase::START, 90.0f),      // 3 CHANGE_AREA_2
+    makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs, YawTurnPhase::END,    -90.0f),      // 4 GROUND_AREA_2
+    makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, 90.0f),      // 5 CHANGE_AREA_3
     makePreset(kPathMoveToBallPoints,        kPathMoveToBallDirs,        YawTurnPhase::END,     0.0f),      // 6 BALL
-    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, -90.0f),      // 7 CHANGE_AREA_4
+    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, 90.0f),      // 7 CHANGE_AREA_4
 };
 
 static constexpr uint8_t kPathPresetNum =
