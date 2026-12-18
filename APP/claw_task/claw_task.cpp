@@ -57,16 +57,16 @@ ClawUnitCmd getMiddleClawCommand() {
 //位置模式的控制参数
 static constexpr float kRotateKp           = 16.0f;
 static constexpr float kRotateKd           = 1.0f;
-static constexpr float kGripKp             = 5.0f;
-static constexpr float kGripKd             = 0.5f;
+static constexpr float kGripKp             = 10.0f;
+static constexpr float kGripKd             = 0.8f;
 
 static constexpr float kRotate2Kp          = 16.0f;
 static constexpr float kRotate2Kd          = 1.0f;
-static constexpr float kGrip2Kp            = 5.0f;
-static constexpr float kGrip2Kd            = 0.5f;
+static constexpr float kGrip2Kp            = 10.0f;
+static constexpr float kGrip2Kd            = 0.8f;
 
 static constexpr bool kUseRotatePositionMode         = true;
-static constexpr float kRotatePositionSpeedLimitDegS = 45.0f;
+static constexpr float kRotatePositionSpeedLimitDegS = 360.0f;
 static constexpr float kRotatePositionTorqueLimitNm  = 4.0f;
 static_assert(sizeof(pub_claw_state) <= TOPICS_MAX_MESSAGE_SIZE);
 static_assert(sizeof(pub_claw_cmd) <= TOPICS_MAX_MESSAGE_SIZE);

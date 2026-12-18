@@ -244,9 +244,9 @@ void RC_Data_Process(float dt){
 
 // 在同一全局步骤中反复调用，例如 if (ClawActionStep(Action::Down)) nextStep();
 // 自定义步骤表、并行动作和单轴调用见同目录 README.md。
-// 首次启动，完成时仅返回一次 true。失败保留现场，切换手动档可复位。
+// 动作完成且 confirm 为真时复位并返回 true，提前确认不保留。
 template<class Request>
-bool ClawActionStep(const Request &action) {
+bool ClawActionStep(const Request &action, bool confirm = true) {
     using Status = ClawControl::ActionStatus;
     if (control_mode != ControlMode::AUTOMATIC || global_state == GlobalState::FAULT ||
         global_state == GlobalState::FINISHED) return false;
@@ -257,6 +257,7 @@ bool ClawActionStep(const Request &action) {
     } else if (claw_control.matches(action)) {
         if (status == Status::Running) return false;
         if (status == Status::Complete) {
+            if (!confirm) return false;
             claw_control.resetAction();
             return true;
         }
@@ -267,6 +268,7 @@ bool ClawActionStep(const Request &action) {
     return false;
 }
 
+int debug=1;bool done;
 void GlobalProcess(float dt){
 
     if(last_control_mode != ControlMode::AUTOMATIC){
@@ -285,139 +287,254 @@ void GlobalProcess(float dt){
         case GlobalState::READY : {
             chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
             PurelyManualProcess(dt);          // 不推摇杆 = 停住
-            // TODO: 机构回零 / 自检
-            if(swE_edge){ nextStep(); }
+
+            static constexpr claw::Stage ready_pose[]=
+            {
+                claw::parallel(
+                claw::outer.open(),               //外夹爪张到-160
+                claw::outer.rotateTo(0.0f),   //外夹爪转到0°
+                claw::inner.gripTo(93.0f),    //内爪爪合到+93°
+                claw::inner.rotateTo(-180.0f)  //内爪转到-180
+                )
+            };
+            if (ClawActionStep(claw::plan<ready_pose>,swE_edge)) { nextStep(); }
         } break;
 
         case GlobalState::MOVE_TO_SKY_AREA : {
-            if(!fine_tune_latch){
-                // 阶段1：跑 Hermite 路径
-                if(PathMoveStep(ChassisPathId::SKY_AREA)){
-                    fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
-                }
-            } else {
-                // 阶段2：摇杆微调，按 swE 确认进入下一步
-                chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
-                PurelyManualProcess(dt);
+            chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            PurelyManualProcess(dt);          
+            // if(!fine_tune_latch){
+            //     // 阶段1：跑 Hermite 路径
+            //     if(PathMoveStep(ChassisPathId::SKY_AREA)){
+            //         fine_tune_latch = true;
+            //         chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+            //     }
+            // } else {
+            //     // 阶段2：摇杆微调，按 swE 确认进入下一步
+            //     chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            //     PurelyManualProcess(dt);
                 if(swE_edge){ nextStep(); }
-            }
+            // }
+
         } break;
 
         //这里夹取完第一个天空块需要手动把底盘开去第二个天空块前，然后按swE开始夹取第二个天空块
         case GlobalState::PICK_SKY_BLOCK_1 : {
             chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
             PurelyManualProcess(dt);          // 夹取时也能微调
+
+            static constexpr claw::Stage pick_sky_block_1[]={
+                claw::outer.close(GripProfile::Down),
+
+                claw::outer.riseTo(-1200.0f),
+                claw::parallel(
+                    claw::inner.rotateTo(-360.0f),
+                    claw::inner.openAtOrBelow(-300.0f)
+                )
+            };
             // TODO 机构：取第一个天空块
-            if(swE_edge){ nextStep(); }
+            if(ClawActionStep(claw::plan<pick_sky_block_1>,swE_edge)){ nextStep(); }
         } break;
 
         case GlobalState::PICK_SKY_BLOCK_2 : {
             chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
             PurelyManualProcess(dt);          // 夹取时也能微调
+
+            static constexpr claw::Stage pick_sky_block_2[]={
+                claw::inner.close(GripProfile::Down),
+                claw::inner.riseTo(160.0f)
+            };
             // TODO 机构：取第二个天空块
-            if(swE_edge){ nextStep(); }
+            if(ClawActionStep(claw::plan<pick_sky_block_2>,swE_edge)){ nextStep(); }
         } break;
 
 
         case GlobalState::MOVE_TO_CHANGE_AREA_1 : {
-            if(!fine_tune_latch){
-                if(PathMoveStep(ChassisPathId::CHANGE_AREA_1)){
-                    fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
-                }
-            } else {
-                chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
-                PurelyManualProcess(dt);
-                if(swE_edge){ nextStep(); }
-            }
+            chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            PurelyManualProcess(dt);          
+            // if(!fine_tune_latch){
+            //     if(PathMoveStep(ChassisPathId::CHANGE_AREA_1)){
+            //         fine_tune_latch = true;
+            //         chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+            //     }
+            // } else {
+            //     chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            //     PurelyManualProcess(dt);
+                 if(swE_edge){ nextStep(); }
+            // }
         } break;
 
         case GlobalState::PUT_DOWM_1 : {
             chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
             PurelyManualProcess(dt);
+            static constexpr claw::Stage put_down_1[]={
+                claw::inner.riseTo(10.0f),
+                claw::inner.open(),
+                claw::inner.gripTo(-120.0f),
+                claw::inner.rotateTo(-250.0f),
+                claw::parallel(
+                    claw::inner.gripTo(93.0f),
+                    claw::inner.rotateTo(-180.0f),
+                    claw::inner.riseTo(1200.0f),
+                    claw::outer.riseTo(-500.0f)
+                ),
+                claw::outer.open()
+            };
             // TODO 机构：放下2天空
-            if(swE_edge){ nextStep(); }
+            if(ClawActionStep(claw::plan<put_down_1>,swE_edge)){ nextStep(); }
         } break;
 
          case GlobalState::MOVE_TO_GROUND_AREA_1 : {
-            if(!fine_tune_latch){
-                if(PathMoveStep(ChassisPathId::GROUND_AREA_1)){
-                    fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
-                }
-            } else {
-                chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
-                PurelyManualProcess(dt);
-                if(swE_edge){ nextStep(); }
-            }
+            chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            PurelyManualProcess(dt);          
+            static constexpr claw::Stage pick_ground_ready[]={
+                claw::parallel(
+                    claw::outer.riseTo(0.0f),
+                    claw::inner.rotateTo(0.0f)
+                ),
+                claw::parallel(
+                    claw::inner.open(),
+                    claw::outer.open()
+                )
+            };
+            const bool claw_done=ClawActionStep(claw::plan<pick_ground_ready>,swE_edge);
+            if(claw_done){ nextStep(); }
+            // if(!fine_tune_latch){
+            //     const bool path_done=PathMoveStep(ChassisPathId::GROUND_AREA_1);
+            //     const bool claw_done=ClawActionStep(claw::plan<pick_ground_ready>,swE_edge);
+            //     if(path_done&&claw_done){
+            //         fine_tune_latch = true;
+            //         chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+            //     }
+            // } else {
+            //     chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            //     PurelyManualProcess(dt);
+            //     if(swE_edge){ nextStep(); }
+            // }
         } break;
 
         case GlobalState::PICK_TWO_GROUND_BLOCK_1 : {
             chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
             PurelyManualProcess(dt);
+            static constexpr claw::Stage pick_ground_block_1[]={
+                claw::parallel(
+                    claw::outer.close(GripProfile::Up),
+                    claw::inner.close(GripProfile::Up)
+                ),
+                claw::outer.riseTo(-85.0f),
+                claw::inner.riseTo(1185.0f),
+                claw::inner.rotateTo(20.0f),
+                claw::outer.rotateTo(-20.0f)
+            };
             // TODO 机构：取2大地块
-            if(swE_edge){ nextStep(); }
+            if(ClawActionStep(claw::plan<pick_ground_block_1>,swE_edge)){ nextStep(); }
         } break;
 
         case GlobalState::MOVE_TO_CHANGE_AREA_2 : {
-            if(!fine_tune_latch){
-                if(PathMoveStep(ChassisPathId::CHANGE_AREA_2)){
-                    fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
-                }
-            } else {
-                chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
-                PurelyManualProcess(dt);
-                if(swE_edge){ nextStep(); }
-            }
+            chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            PurelyManualProcess(dt);          
+            if(swE_edge){ nextStep();}
+            // if(!fine_tune_latch){
+            //     if(PathMoveStep(ChassisPathId::CHANGE_AREA_2)){
+            //         fine_tune_latch = true;
+            //         chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+            //     }
+            // } else {
+            //     chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            //     PurelyManualProcess(dt);
+            //     if(swE_edge){ nextStep(); }
+            // }
         } break;
 
         case GlobalState::PUT_DOWM_2 : {
             chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
             PurelyManualProcess(dt);
+            static constexpr claw::Stage put_down_2[]={
+                claw::parallel(
+                    claw::inner.rotateTo(0.0f),
+                    claw::outer.rotateTo(0.0f)
+                ),
+                claw::parallel(
+                    claw::outer.riseTo(0.0f),
+                    claw::inner.riseTo(1100.0f)
+                ),
+                claw::parallel(
+                    claw::outer.open(),
+                    claw::inner.open()
+                )
+            };
             // TODO 机构：放下2大地块
-            if(swE_edge){ nextStep(); }
+            if(ClawActionStep(claw::plan<put_down_2>,swE_edge)){ nextStep(); }
         } break;
 
         case GlobalState::MOVE_TO_GROUND_AREA_2 : {
-            if(!fine_tune_latch){
-                if(PathMoveStep(ChassisPathId::GROUND_AREA_2)){
-                    fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
-                }
-            } else {
-                chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
-                PurelyManualProcess(dt);
-                if(swE_edge){ nextStep(); }
-            }
+            chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            PurelyManualProcess(dt);          
+            // if(!fine_tune_latch){
+            //     if(PathMoveStep(ChassisPathId::GROUND_AREA_2)){
+            //         fine_tune_latch = true;
+            //         chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+            //     }
+            // } else {
+            //     chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            //     PurelyManualProcess(dt);
+                  if(swE_edge){ nextStep(); }
+            // }
         } break;
 
         case GlobalState::PICK_TWO_GROUND_BLOCK_2 : {
             chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
             PurelyManualProcess(dt);
+             static constexpr claw::Stage pick_ground_block_1[]={
+                claw::parallel(
+                    claw::outer.close(GripProfile::Up),
+                    claw::inner.close(GripProfile::Up)
+                ),
+                claw::outer.riseTo(-85.0f),
+                claw::inner.riseTo(1185.0f),
+                claw::inner.rotateTo(20.0f),
+                claw::outer.rotateTo(-20.0f)
+            };
             // TODO 机构：取2大地块
-            if(swE_edge){ nextStep(); }
+            if(ClawActionStep(claw::plan<pick_ground_block_1>,swE_edge)){ nextStep(); }
+            // TODO 机构：取2大地块
         } break;
 
         case GlobalState::MOVE_TO_CHANGE_AREA_3 : {
-            if(!fine_tune_latch){
-                if(PathMoveStep(ChassisPathId::CHANGE_AREA_3)){
-                    fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
-                }
-            } else {
-                chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
-                PurelyManualProcess(dt);
-                if(swE_edge){ nextStep(); }
-            }
+            chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            PurelyManualProcess(dt);          
+            // if(!fine_tune_latch){
+            //     if(PathMoveStep(ChassisPathId::CHANGE_AREA_3)){
+            //         fine_tune_latch = true;
+            //         chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+            //     }
+            // } else {
+            //     chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            //     PurelyManualProcess(dt);
+                 if(swE_edge){ nextStep(); }
+            // }
         } break;
 
         case GlobalState::PUT_DOWM_3 : {
             chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
             PurelyManualProcess(dt);
+            static constexpr claw::Stage put_down_2[]={
+                claw::parallel(
+                    claw::inner.rotateTo(0.0f),
+                    claw::outer.rotateTo(0.0f)
+                ),
+                claw::parallel(
+                    claw::outer.riseTo(0.0f),
+                    claw::inner.riseTo(1100.0f)
+                ),
+                claw::parallel(
+                    claw::outer.open(),
+                    claw::inner.open()
+                )
+            };
             // TODO 机构：放下2大地块
-            if(swE_edge){ nextStep(); }
+            if(ClawActionStep(claw::plan<put_down_2>,swE_edge)){ nextStep(); }
+            // TODO 机构：放下2大地块
         } break;
 
         case GlobalState::MOVE_TO_BALL : {
@@ -494,25 +611,23 @@ void PurelyManualProcess(float dt){
         kChannelValueMin, kChannelValueMax,
         -Max_Chassis_cmds.y_tar, Max_Chassis_cmds.y_tar);
 
-
-
-    float manual_yaw_deg_speed = 
-    std::abs(static_cast<float>(rc_data_msg.joyRHori) - kChannelValueMid) < kJoyDeadBand ? 
-    0.0f :
-    math_utils::Map(static_cast<float>(rc_data_msg.joyRHori),
-        kChannelValueMin, kChannelValueMax,
-        -Max_Chassis_cmds.yaw_deg, Max_Chassis_cmds.yaw_deg);
+    // 死区外从零连续起步，线性占比越大，小杆量转向越灵敏。
+    constexpr float kYawLinearWeight = 0.4f;
+    const float offset = static_cast<float>(rc_data_msg.joyRHori) - kChannelValueMid;
+    float manual_yaw_deg_speed = 0.0f;
+    if(std::abs(offset) > kJoyDeadBand){
+        const float span = offset > 0.0f ? kChannelValueMax - kChannelValueMid
+                                         : kChannelValueMid - kChannelValueMin;
+        const float u = (std::abs(offset) - kJoyDeadBand) / (span - kJoyDeadBand);
+        const float shaped = u * (kYawLinearWeight + (1.0f - kYawLinearWeight) * u);
+        manual_yaw_deg_speed = std::copysign(shaped * Max_Chassis_cmds.yaw_deg, offset);
+    }
 
     math_utils::Clamp(chassis_cmd_msg.x_tar, -Max_Chassis_cmds.x_tar, Max_Chassis_cmds.x_tar);
     math_utils::Clamp(chassis_cmd_msg.y_tar, -Max_Chassis_cmds.y_tar, Max_Chassis_cmds.y_tar);
     math_utils::Clamp(manual_yaw_deg_speed, -Max_Chassis_cmds.yaw_deg, Max_Chassis_cmds.yaw_deg);
 
     chassis_cmd_msg.yaw_deg += manual_yaw_deg_speed * dt;
-    //chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg + manual_yaw_deg_speed * dt;
-
-
-
-
 } 
 
 void StartPath(ChassisPathId path_id){

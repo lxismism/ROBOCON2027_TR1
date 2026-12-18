@@ -30,15 +30,17 @@ static bool kfsSticksCentered(const pub_rc_data &rc){
 //升降速度限制
 constexpr float kRiseStickSpeedDegS = 360.0f;
 //旋转速度限制
-constexpr float kRotateStickSpeedDegS = 90.0f;
+constexpr float kRotateStickSpeedDegS = 180.0f;
 //夹爪速度限制
-constexpr float kGripStickSpeedDegS = 90.0f;
+constexpr float kGripStickSpeedDegS =360.0f;
 //高擎限位
 constexpr float kOuterRotateMinDeg = -180.0f;
 constexpr float kOuterRotateMaxDeg = 180.0f;
 //自动升降的最大推进速度
-constexpr float kLiftMaxRateDegS = 200.0f;
-//自动升降和自动合爪都用 20° 作为目标沿运动方向领先实测位置的阈值。
+constexpr float kLiftMaxRateDegS = 720.0f;
+//自动升降单独使用的目标领先上限（720 °/s ÷ 位置环 kp 20 = 36°，留余量取 50°）
+constexpr float kLiftMaxLeadDeg = 50.0f;
+//自动合爪等其他轴用 20° 作为目标沿运动方向领先实测位置的阈值。
 constexpr float kMaxLeadDeg = 20.0f;
 //升降的到位容差为 5°
 constexpr float kLiftToleranceDeg = 5.0f;
@@ -526,7 +528,7 @@ bool ClawControl::runMove(claw::Move m, const pub_claw_state &feedback, float dt
     auto &profile = m.unit == Unit::Outer ? command_.outer_profile : command_.inner_profile;
     switch (m.op) {
     case Op::Rise:
-        c.rise_deg = nextRampTarget(c.rise_deg, f.rise_deg, m.deg, kLiftMaxRateDegS, kMaxLeadDeg, dt_s);
+        c.rise_deg = nextRampTarget(c.rise_deg, f.rise_deg, m.deg, kLiftMaxRateDegS, kLiftMaxLeadDeg, dt_s);
         return c.rise_deg == m.deg && reached(f.rise_deg, m.deg, kLiftToleranceDeg);
     case Op::Rotate:
         c.rotate_deg = m.unit == Unit::Middle

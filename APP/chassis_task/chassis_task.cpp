@@ -52,7 +52,7 @@ PID_t pid_x_pos{.Kp = 1.0f, .Ki = 0.4f, .Kd = 0.3f,
     .IntegralLimit = 1.5f, .Maxout = 1.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 PID_t pid_y_pos{.Kp = 1.0f, .Ki = 0.4f, .Kd = 0.3f, 
     .IntegralLimit = 1.5f, .Maxout = 1.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
-PID_t pid_deg_pos{.Kp = 5.0f, .Ki = 0.0f, .Kd = 0.3f, 
+PID_t pid_deg_pos{.Kp = 3.0f, .Ki = 0.0f, .Kd = 0.15f, 
     .IntegralLimit = 720.0f, .Maxout = 720.0f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 S_RampPlanner planner_x{};
 S_RampPlanner planner_y{};
