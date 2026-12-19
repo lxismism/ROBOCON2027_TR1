@@ -30,7 +30,7 @@ struct Params {
     float contact_torque_nm = 0.8f;   // 接触力矩下限
     float max_speed_deg_s = 5.0f;     // 接触时允许的最大绝对速度
     uint8_t samples = 20;             // 每 5 ms 采样一次
-    float hold_torque_nm = 1.5f;      // 确认夹紧后的保压力矩
+    float hold_torque_nm = 2.0f;      // 确认夹紧后的保压力矩
     float slip_deg = 5.0f;            // 夹紧后继续合拢的最大行程
 };
 struct Pair { Params outer, inner; };

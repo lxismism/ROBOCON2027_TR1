@@ -73,11 +73,11 @@ static PID_t pid_x_track{.Kp = 1.0f, .Ki = 0.0f, .Kd = 0.0f,
 static PID_t pid_y_track{.Kp = 1.0f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 
-static constexpr float kPathSpeed     = 0.7f;   // 巡航速度 m/s
+static constexpr float kPathSpeed     = 1.1f;   // 巡航速度 m/s
 static constexpr float kPathLookahead = 0.41f;   // 前瞻距离 m，只用于取前馈方向
-static constexpr float kPathAccel     = 5.0f;   // 速度斜坡的加速度 m/s^2
+static constexpr float kPathAccel     = 6.0f;   // 速度斜坡的加速度 m/s^2
 static constexpr float kPathJerk      = 60.0f;   // 速度斜坡的jerk m/s^3
-static constexpr float kPathBrakeDist = 0.5f;   // 距终点这么远开始线性降速 m
+static constexpr float kPathBrakeDist = 0.8f;   // 距终点这么远开始线性降速 m
 static constexpr float kPathLatAccel  = 1.2f;   // 等效侧向加速度 m/s^2，越小越保守
 static constexpr float kPathAngleSpan = 0.8f;   // 转弯减速前瞻距离 m
 static constexpr float kPathAngleDead = 3.0f;    // 转向角死区，度；小于它视为直线
@@ -91,7 +91,7 @@ enum class YawTurnPhase : uint8_t {
     END,  //终点前转
 };
 
-static constexpr float kYawMetersPer90  = 0.6f;     // 每 90° 摊多少米，唯一的核心旋钮
+static constexpr float kYawMetersPer90  = 0.9f;     // 每 90° 摊多少米，唯一的核心旋钮
 static constexpr float kYawMinPathSpeed = 0.25f;    // 窗口内最小平移速度，防死锁
 static constexpr float kYawOmegaLimit   = 300.0f;   // 输出角速度限幅 deg/s
 static constexpr float kYawDoneDeg      = 7.0f;     // 到位判定：yaw 误差阈值
@@ -223,7 +223,7 @@ static constexpr float kChassisPathCoef[HermitePath::kMaxSegNum][8] = {
 //启动区去天空块区
 static constexpr HermitePath::Point kPathMoveToSkyAreaPoints[] = {
     {0.0f, 0.0f},       // 起点（运行时用 vision 位姿覆盖，这里写什么都行）
-    {0.85f,4.454f},
+    {0.85f,4.214f},
 };
 static constexpr HermitePath::Direction kPathMoveToSkyAreaDirs[] = {
     {0.0f, 0.0f},       // 起点方向（运行时自动算，这里写什么都行）
@@ -239,18 +239,18 @@ static constexpr HermitePath::Point kPathMoveToChangeArea1Points[] = {
     {5.726f, 0.513f},
     {9.067f, 0.559f},
     {9.546f, 1.431f},
-    {8.828f, 2.007f},
+    {8.828f, 2.057f},
     {4.632f, 1.994f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea1Dirs[] = {
-    {0.263f, -2.27f},
-    {0.324f, -1.177f},
-    {1.452f, -0.442f},
-    {1.177f, -0.043f},
-    {0.902f, 0.535f},
-    {-0.15f, 0.741f},
-    {-1.167f, 0.015f},
-    {-1.79f, 0.0f},
+    {0.145f, -1.248f},
+    {0.302f, -1.065f},
+    {1.27f, -0.523f},
+    {1.814f, -0.025f},
+    {1.159f, 0.279f},
+    {-0.087f, 0.528f},
+    {-1.407f, 0.161f},
+    {-2.308f, -0.007f},
 };
 
 //交换区去大地块区
@@ -269,14 +269,14 @@ static constexpr HermitePath::Direction kPathMoveToGroundArea1Dirs[] = {
 
 //大地块去交换区 
 static constexpr HermitePath::Point kPathMoveToChangeArea2Points[] = {
-    {9.536f, 1.075f},
-    {8.617f, 1.966f},
+    {9.639f, 1.037f},
+    {8.828f, 2.045f},
     {4.792f, 1.975f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea2Dirs[] = {
-    {-0.319f, 1.181f},
-    {-2.206f, 0.0f},
-    {-2.794f, 0.0f},
+    {-0.382f, 1.193f},
+    {-2.303f, 0.0f},
+    {-2.948f, 0.0f},
 };
 
 
@@ -296,16 +296,14 @@ static constexpr HermitePath::Direction kPathMoveToGroundArea2Dirs[] = {
 
 //大地块区回交换区
 static constexpr HermitePath::Point kPathMoveToChangeArea3Points[] = {
-    {9.517f, 0.766f},
-    {8.607f, 1.881f},
-    {7.679f, 1.975f},
-    {4.736f, 1.975f},
+    {9.639f, 1.037f},
+    {8.828f, 2.045f},
+    {4.792f, 1.975f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea3Dirs[] = {
-    {-0.456f, 0.988f},
-    {-0.634f, 0.051f},
-    {-1.489f, 0.0f},
-    {-1.619f, 0.0f},
+    {-0.382f, 1.193f},
+    {-2.303f, 0.0f},
+    {-2.948f, 0.0f},
 };
 
 //交换区去拿球区
