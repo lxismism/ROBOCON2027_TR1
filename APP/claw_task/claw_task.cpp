@@ -27,7 +27,7 @@ extern C620Motor rise2_motor;
 extern HtdwMotor rotate2_motor;
 extern EL05Motor grip2_motor;
 
-extern C620Motor tail_grip_motor;
+extern EL05Motor tail_grip_motor;
 extern C620Motor middle_rise_motor;
 extern C610Motor middle_rotate_motor;
 extern DM4310Motor middle_grip_motor;
@@ -216,7 +216,8 @@ void clawTask(void *argument) {
         middle.rise_deg = middle_rise_motor.getSumDeg();
         middle.rotate_deg = middle_rotate_motor.getSumDeg();
         middle.grip_deg = middle_grip_motor.getSumDeg();
-        tail.grip_ready = tail_grip_motor.getLastRxTick() != 0U && !tail_grip_motor.isOffline();
+        tail.grip_ready = tail_grip_motor.getLastRxTick() != 0U && !tail_grip_motor.isOffline() &&
+                          tail_grip_motor.isEnabled() && tail_grip_motor.getFaultState() == 0U;
         tail.grip_deg = tail_grip_motor.getSumDeg();
         taskEXIT_CRITICAL();
 

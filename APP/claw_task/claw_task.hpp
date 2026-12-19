@@ -47,14 +47,14 @@ static_assert(valid(normal.outer) && valid(normal.inner) && valid(up.outer) && v
 
 namespace claw1_limits {
 inline constexpr float kGripMinDeg = -160.0f;
-inline constexpr float kGripMaxDeg = 160.0f;
+inline constexpr float kGripMaxDeg = 161.0f;
 }
 
 namespace claw2_limits {
 inline constexpr float kRotateMinDeg = -360.0f;
 inline constexpr float kRotateMaxDeg = 360.0f;
 inline constexpr float kGripMinDeg = -210.0f;
-inline constexpr float kGripMaxDeg = 96.0f;
+inline constexpr float kGripMaxDeg = 97.0f;
 }
 
 namespace middle_claw_limits {

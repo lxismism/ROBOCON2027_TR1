@@ -237,20 +237,20 @@ static constexpr HermitePath::Point kPathMoveToChangeArea1Points[] = {
     {1.657f, 2.187f},
     {2.473f, 0.651f},
     {5.726f, 0.513f},
-    {8.909f, 0.485f},
-    {9.393f, 1.44f},
-    {8.328f, 2.007f},
+    {9.067f, 0.559f},
+    {9.546f, 1.431f},
+    {8.828f, 2.007f},
     {4.632f, 1.994f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea1Dirs[] = {
-    {0.0f, 0.0f},
+    {0.263f, -2.27f},
     {0.324f, -1.177f},
     {1.452f, -0.442f},
-    {1.149f, -0.042f},
-    {0.941f, 0.457f},
-    {-0.388f, 1.702f},
-    {-1.118f, 0.014f},
-    {-1.577f, 0.0f},
+    {1.177f, -0.043f},
+    {0.902f, 0.535f},
+    {-0.15f, 0.741f},
+    {-1.167f, 0.015f},
+    {-1.79f, 0.0f},
 };
 
 //交换区去大地块区
@@ -362,7 +362,7 @@ static constexpr PathPreset kPathPresets[] = {
     // 末尾两个参数：{转的时机, 绝对目标 yaw}；不写就是 NONE、0
     makePreset(kPathMoveToSkyAreaPoints,     kPathMoveToSkyAreaDirs),                                       // 0 SKY_AREA
     makePreset(kPathMoveToChangeArea1Points, kPathMoveToChangeArea1Dirs, YawTurnPhase::START, 90.0f),      // 1 CHANGE_AREA_1  ← yaw 待重定
-    makePreset(kPathMoveToGroundArea1Points, kPathMoveToGroundArea1Dirs, YawTurnPhase::START,  -90.0f),      // 2 GROUND_AREA_1  ← yaw 待重定
+    makePreset(kPathMoveToGroundArea1Points, kPathMoveToGroundArea1Dirs, YawTurnPhase::END,  -90.0f),      // 2 GROUND_AREA_1  ← yaw 待重定
     makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs, YawTurnPhase::START, 90.0f),      // 3 CHANGE_AREA_2
     makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs, YawTurnPhase::END,    -90.0f),      // 4 GROUND_AREA_2
     makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, 90.0f),      // 5 CHANGE_AREA_3

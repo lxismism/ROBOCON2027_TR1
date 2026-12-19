@@ -85,8 +85,9 @@ std::array<VESCMotor*, 4> chassis_drivemotors{&chassis_drivemotor1, &chassis_dri
 /*-------------------------------------fdcan2----------------------------------------*/
 osThreadId_t can2Send_TaskHandle;
 CanBus fdcan2_bus(hfdcan2);
-// IDs 1-4 belong to steering. Tail uses the first slot of the second C620 group.
-C620Motor tail_grip_motor(&fdcan2_bus, 0x205U, false, 0x1FFU, false);
+
+EL05Motor tail_grip_motor(&fdcan2_bus, 127U, 0xFDU, 0.0f, 0.0f, 6.0f,
+                          tail_grip::open, tail_grip::closed);
 
 C620Motor chassis_dirmotor1(&fdcan2_bus, 0x201, false, 0x200, false, 8.0f);
 C620Motor chassis_dirmotor2(&fdcan2_bus, 0x202, false, 0x200, false, 8.0f);
@@ -251,10 +252,6 @@ void MotorsAllInit(){
     20.0f, 0.0f, 0.0f, 6000.0f, 6000.0f,
     Derivative_On_Measurement, 1.0f, 0.01f);
 
-    // Commissioning only: P/P, 2 A and 90 deg/s caps, no integral while blocked.
-    tail_grip_motor.deg_init(30.0f, 0.0f, 0.0f, tail_grip::max_mA, 0.0f, NONE, 0.1f,
-                             10.0f, 0.0f, 0.0f, 90.0f, 0.0f, NONE, 0.1f, 0.01f);
-
     middle_rise_motor.deg_init(400.0f, 5000.0f, 0.0f, 20000.0f, 20000.0f,
         Derivative_On_Measurement | INCREATEMENT_OF_OUT | OutputFilter, 0.1f,
         20.0f, 0.0f, 0.0f, 6000.0f, 6000.0f,
@@ -276,7 +273,7 @@ uint8_t comServiceInit(){
     bspCanInit(&hfdcan1);
 
     canFilterInit(&hfdcan2, FDCAN_STANDARD_ID, 0, 0, FDCAN_FILTER_TO_RXFIFO0, 0);
-    canFilterInit(&hfdcan2, FDCAN_STANDARD_ID, 0, 0, FDCAN_FILTER_TO_RXFIFO1, 1);
+    canFilterInit(&hfdcan2, FDCAN_EXTENDED_ID, 0, 0, FDCAN_FILTER_TO_RXFIFO1, 0);
     bspCanInit(&hfdcan2);
 
     canFilterInit(&hfdcan3, FDCAN_EXTENDED_ID, 0, 0, FDCAN_FILTER_TO_RXFIFO0, 0);
@@ -557,42 +554,40 @@ void can1SendTask(void *argument){
 
 static void sendTailGrip() {
     const auto target = getTailGripCommand();
-    const uint32_t id = tail_grip_motor.getID();
     static tail_grip::Contact contact{};
     taskENTER_CRITICAL();
     const uint32_t rx_ms = tail_grip_motor.getLastRxTick();
-    const bool online = rx_ms != 0U && !tail_grip_motor.isOffline();
+    const bool ready = rx_ms != 0U && !tail_grip_motor.isOffline() &&
+                       tail_grip_motor.isEnabled() && tail_grip_motor.getFaultState() == 0U;
     const float deg = tail_grip_motor.getSumDeg();
     const float speed = tail_grip_motor.getDegSpeed();
-    const float measured_mA = tail_grip_motor.feedbackCurrentMA();
+    const float torque = tail_grip_motor.getTorque();
     taskEXIT_CRITICAL();
 
-    float mA = 0.0f;
-    if (target.grip_active && HAL_GetTick() - target.rc_ms < TailGripCmd::timeout_ms &&
-        online && std::isfinite(target.grip_deg) && std::isfinite(deg) &&
-        std::isfinite(speed) && std::isfinite(measured_mA)) {
-        if (contact.update(target, deg, speed, measured_mA, rx_ms) == GripHoldState::TRACKING) {
-            tail_grip_motor.setDeg(tail_grip::limit(target.grip_deg));
-            tail_grip_motor.computeOutput();
-            mA = tail_grip_motor.commandCurrentMA();
-        }
-        mA = contact.output(deg, mA);
+    const bool active = target.grip_active && HAL_GetTick() - target.rc_ms < TailGripCmd::timeout_ms &&
+                        ready && std::isfinite(target.grip_deg) && std::isfinite(deg) &&
+                        std::isfinite(speed) && std::isfinite(torque);
+    if (active) contact.update(target, deg, speed, torque, rx_ms);
+    else contact.stop();
+
+    if (active && contact.state == GripHoldState::TRACKING) {
+        tail_grip_motor.setMIT(tail_grip::limit(target.grip_deg), tail_grip::kp, tail_grip::kd);
     } else {
-        contact = {};
+        const float hold = active && contact.state == GripHoldState::HOLDING ? tail_grip::hold_torque_nm : 0.0f;
+        tail_grip_motor.setMIT(0.0f, 0.0f, 0.0f, hold);
     }
     tail_grip::published.store(contact.state, std::memory_order_relaxed);
-    tail_grip_motor.setCmd(mA);
-    const int16_t current = static_cast<int16_t>(tail_grip_motor.cmdTrans());
+
     CanBus::ClassicPack pack{};
+    if (!tail_grip_motor.buildTx(pack.data)) return;
     pack.id = tail_grip_motor.getTxID();
-    pack.type = CanBus::Type::STANDARD;
+    pack.type = CanBus::Type::EXTENDED;
     pack.dlc = FDCAN_DLC_BYTES_8;
-    packDJIMotorCanMsg(pack.id, &id, &current, 1U, pack.data);
     fdcan2_bus.addCanMsg(pack);
 }
 
 void can2SendTask(void *argument){
-    bool send_tail = true;
+    uint8_t phase = 0;
     TickType_t current = xTaskGetTickCount();
 
     for(;;){     
@@ -621,10 +616,9 @@ void can2SendTask(void *argument){
         for(uint8_t i = 0; i < 8; ++i) pack.data[i] = data[i];
         fdcan2_bus.addCanMsg(pack);
 
-        // Steering stays at 1 kHz. Alternate the two grippers at 500 Hz each.
-        if (send_tail) {
-            sendTailGrip();
-        } else {
+        // 10 ms cycle: steering 1 kHz, middle gripper 500 Hz, tail 200 Hz.
+        if (phase % 5U == 0U) sendTailGrip();
+        if (phase % 2U == 1U) {
             const ClawUnitCmd middle = getMiddleClawCommand();
             CanBus::ClassicPack middle_pack{};
             middle_pack.id = middle_grip_motor.getTxID();
@@ -643,7 +637,7 @@ void can2SendTask(void *argument){
             }
         }
 
-        send_tail = !send_tail;
+        if (++phase == 10U) phase = 0;
 
         vTaskDelayUntil(&current, 1);
     }
