@@ -365,16 +365,20 @@ void GlobalProcess(float dt){
             PurelyManualProcess(dt);
             static constexpr claw::Stage put_down_1[]={
                 claw::inner.riseTo(10.0f),
-                claw::inner.open(),
-                claw::inner.gripTo(-120.0f),
-                claw::inner.rotateTo(-250.0f),
+                claw::outer.riseTo(-600.0f),
                 claw::parallel(
-                    claw::inner.gripTo(93.0f),
-                    claw::inner.rotateTo(-180.0f),
-                    claw::inner.riseTo(1200.0f),
-                    claw::outer.riseTo(-600.0f)
-                ),
-                claw::outer.open()
+                    claw::inner.open(),
+                    claw::outer.open())
+                // claw::inner.open(),
+                // claw::inner.gripTo(-120.0f),
+                // claw::inner.rotateTo(-250.0f),
+                // claw::parallel(
+                //     claw::inner.gripTo(93.0f),
+                //     claw::inner.rotateTo(-180.0f),
+                //     claw::inner.riseTo(1200.0f),
+                //     claw::outer.riseTo(-600.0f)
+                // ),
+                // claw::outer.open()
             };
             // TODO 机构：放下2天空
             if(ClawActionStep(claw::plan<put_down_1>,swE_edge)){ nextStep(); }
@@ -383,8 +387,21 @@ void GlobalProcess(float dt){
          case GlobalState::MOVE_TO_GROUND_AREA_1 : {
             static constexpr claw::Stage pick_ground_ready[]={
                 claw::parallel(
+                    claw::outer.riseTo(-1200.0f),
+                    claw::inner.gripTo(-120.0f)
+                ),
+                claw::inner.rotateTo(-250.0f),
+                claw::parallel(
+                    claw::inner.gripTo(93.0f),
+                    claw::inner.rotateTo(-180.0)
+                ), 
+                claw::parallel(
                     claw::outer.riseTo(0.0f),
-                    claw::inner.rotateTo(0.0f)
+                    claw::inner.riseTo(600.0f)
+                ),
+                claw::parallel(
+                    claw::inner.riseTo(1100.0f),
+                    claw::inner.rotateTo(0.0)
                 ),
                 claw::parallel(
                     claw::inner.open(),
@@ -417,7 +434,7 @@ void GlobalProcess(float dt){
                     claw::inner.close(GripProfile::Up)
                 ),
                 claw::outer.riseTo(-115.0f),
-                claw::inner.riseTo(1215.0f),
+                claw::inner.riseTo(1235.0f),
                 claw::inner.rotateTo(45.0f),
                 claw::outer.rotateTo(-45.0f)
             };
