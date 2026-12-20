@@ -136,7 +136,7 @@ enum class GlobalState : uint8_t {
     FINISHED,               // 任务完成
     FAULT,                  // 异常
 };
-static constexpr bool kClawEnable = false;   // 调试用：false = 屏蔽上身动作，只测底盘路径
+static constexpr bool kClawEnable = true;   // 调试用：false = 屏蔽上身动作，只测底盘路径
 static GlobalState global_state = GlobalState::READY;
 static bool fine_tune_latch = false;   // 一段hermite路径跑完，进入摇杆微调
 static bool path_armed = false;        // 是否已经看到新路径的 done=false，防止吃上一条路径的旧 done
@@ -342,7 +342,7 @@ void GlobalProcess(float dt){
 
             static constexpr claw::Stage pick_sky_block_2[]={
                 claw::inner.close(GripProfile::Down),
-                claw::inner.riseTo(160.0f)
+                claw::inner.riseTo(200.0f)
             };
             // TODO 机构：取第二个天空块
             if(ClawActionStep(claw::plan<pick_sky_block_2>,swE_edge)){ nextStep(); }
@@ -384,10 +384,9 @@ void GlobalProcess(float dt){
 
          case GlobalState::MOVE_TO_GROUND_AREA_1 : {
             static constexpr claw::Stage pick_ground_ready[]={
-                claw::parallel(
-                    claw::outer.riseTo(0.0f),
-                    claw::inner.rotateTo(0.0f)
-                ),
+                
+                claw::outer.riseTo(0.0f),
+                claw::inner.rotateTo(0.0f),
                 claw::parallel(
                     claw::inner.open(),
                     claw::outer.open()

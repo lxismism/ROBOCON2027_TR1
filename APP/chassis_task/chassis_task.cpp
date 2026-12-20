@@ -73,7 +73,7 @@ static PID_t pid_x_track{.Kp = 1.0f, .Ki = 0.0f, .Kd = 0.0f,
 static PID_t pid_y_track{.Kp = 1.0f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 
-static constexpr float kPathSpeed     = 1.1f;   // 巡航速度 m/s
+static constexpr float kPathSpeed     = 0.7f;   // 巡航速度 m
 static constexpr float kPathLookahead = 0.41f;   // 前瞻距离 m，只用于取前馈方向
 static constexpr float kPathAccel     = 6.0f;   // 速度斜坡的加速度 m/s^2
 static constexpr float kPathJerk      = 60.0f;   // 速度斜坡的jerk m/s^3
@@ -91,21 +91,31 @@ enum class YawTurnPhase : uint8_t {
     END,  //终点前转
 };
 
+// yaw 旋转方向
+enum class YawTurnDir : uint8_t {
+    AUTO = 0,   // 走最短路径
+    CW,         // 顺时针
+    CCW,        // 逆时针
+};
+
 static constexpr float kYawEndMargin = 0.5f;   // END 模式转完时距终点的距离 m
-static constexpr float kYawMetersPer90  = 0.9f;     // 每 90° 摊多少米，唯一的核心旋钮
+static constexpr float kYawMetersPer90  = 1.2f;     // 每 90° 摊多少米，唯一的核心旋钮
 static constexpr float kYawMinPathSpeed = 0.25f;    // 窗口内最小平移速度，防死锁
-static constexpr float kYawOmegaLimit   = 300.0f;   // 输出角速度限幅 deg/s
+static constexpr float kYawOmegaLimit   = 150.0f;   // 输出角速度限幅 deg/s
 static constexpr float kYawDoneDeg      = 7.0f;     // 到位判定：yaw 误差阈值
 static constexpr float kYawDoneOmega    = 10.0f;    // 到位判定：角速度阈值 deg/s
 
 // 本次路径的 yaw 配置，rebuildPath() 里从 PathPreset 取出来
 static YawTurnPhase path_yaw_phase = YawTurnPhase::NONE;
+static YawTurnDir path_yaw_dir = YawTurnDir::AUTO;
 static float path_yaw_target_deg   = 0.0f;
 
 static float yaw_window_start_s = 0.0f;     // 窗口起点弧长
 static float yaw_window_len     = 0.0f;     // 窗口长度 m
 static float yaw_from_deg       = 0.0f;     // 进入路径时的 yaw
 static float yaw_delta_deg      = 0.0f;     // 带符号的转角
+static float yaw_now_cont       = 0.0f;     // 解卷绕后的连续当前 yaw
+static float yaw_now_last       = 0.0f;     // 上一拍 yaw，用于解卷绕
 
 // 写死参数的路径：每行 = {ax3, ax2, ax1, ax0, ay3, ay2, ay1, ay0}
 // kChassisPathSegNum 是实际使用的段数，表的行数固定为 kMaxSegNum，多出来的行不读
@@ -347,27 +357,29 @@ struct PathPreset{
     uint8_t point_num;
     YawTurnPhase yaw_phase;
     float yaw_target_deg;
+    YawTurnDir yaw_dir;
 };
 
 template<typename P, typename D, size_t N>
 constexpr PathPreset makePreset(const P (&points)[N], const D (&dirs)[N],
                                 YawTurnPhase yaw_phase = YawTurnPhase::NONE,
-                                float yaw_target_deg = 0.0f){
+                                float yaw_target_deg = 0.0f,
+                                YawTurnDir yaw_dir = YawTurnDir::AUTO){
     static_assert(N >= 2U && N <= (static_cast<size_t>(HermitePath::kMaxSegNum) + 1U),
         "每条路径的点数必须在 2~8");
-    return PathPreset{points, dirs, static_cast<uint8_t>(N), yaw_phase, yaw_target_deg};
+    return PathPreset{points, dirs, static_cast<uint8_t>(N), yaw_phase, yaw_target_deg, yaw_dir};
 }
 
 static constexpr PathPreset kPathPresets[] = {
-    // 末尾两个参数：{转的时机, 绝对目标 yaw}；不写就是 NONE、0
+    // 末尾三个参数：{转的时机, 绝对目标 yaw, 旋转方向}；不写就是 NONE、0、AUTO
     makePreset(kPathMoveToSkyAreaPoints,     kPathMoveToSkyAreaDirs),                                       // 0 SKY_AREA
-    makePreset(kPathMoveToChangeArea1Points, kPathMoveToChangeArea1Dirs, YawTurnPhase::START, 90.0f),      // 1 CHANGE_AREA_1  ← yaw 待重定
-    makePreset(kPathMoveToGroundArea1Points, kPathMoveToGroundArea1Dirs, YawTurnPhase::END,  -90.0f),      // 2 GROUND_AREA_1  ← yaw 待重定
-    makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs, YawTurnPhase::START, 90.0f),      // 3 CHANGE_AREA_2
-    makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs, YawTurnPhase::END,    -90.0f),      // 4 GROUND_AREA_2
-    makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, 90.0f),      // 5 CHANGE_AREA_3
-    makePreset(kPathMoveToBallPoints,        kPathMoveToBallDirs,        YawTurnPhase::END,     180.0f),      // 6 BALL
-    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, -90.0f),      // 7 CHANGE_AREA_4
+    makePreset(kPathMoveToChangeArea1Points, kPathMoveToChangeArea1Dirs, YawTurnPhase::START, 90.0f,YawTurnDir::CCW),      // 1 CHANGE_AREA_1  ← yaw 待重定
+    makePreset(kPathMoveToGroundArea1Points, kPathMoveToGroundArea1Dirs, YawTurnPhase::END,  -90.0f,YawTurnDir::CCW),      // 2 GROUND_AREA_1  ← yaw 待重定
+    makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs, YawTurnPhase::START, 90.0f,YawTurnDir::CW),      // 3 CHANGE_AREA_2
+    makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs, YawTurnPhase::END,    -90.0f,YawTurnDir::CCW),      // 4 GROUND_AREA_2
+    makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, 90.0f,YawTurnDir::CW),      // 5 CHANGE_AREA_3
+    makePreset(kPathMoveToBallPoints,        kPathMoveToBallDirs,        YawTurnPhase::END,     180.0f,YawTurnDir::CCW),      // 6 BALL
+    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, -90.0f,YawTurnDir::CW),      // 7 CHANGE_AREA_4
 };
 
 static constexpr uint8_t kPathPresetNum =
@@ -496,7 +508,7 @@ void ChassisForManual(){
     twist.vx = chassis_cmd_msg.x_tar;
     twist.vy = chassis_cmd_msg.y_tar;
 
-    const float yaw_now = imu_data_msg.yaw_deg;                 // 窗口值 [-180,180)
+    const float yaw_now = vision_pose_msg.yaw_deg;                 // 窗口值 [-180,180)
     const float yaw_ref = yaw_now + math_utils::WrapAngle(
                                     chassis_cmd_msg.yaw_deg - yaw_now, -180.0f, 180.0f);
     twist.deg_omega = PID_Calculate(&pid_deg_pos, yaw_now, yaw_ref);
@@ -661,10 +673,19 @@ void ChassisForPathTracking(){
             yaw_ref = yaw_from_deg + yaw_delta_deg * w;
         }
     }
-    yaw_ref = yaw_now + math_utils::WrapAngle(yaw_ref - yaw_now, -180.0f, 180.0f);
+    // 解卷绕出连续的当前 yaw，供指定方向的大角度旋转使用
+    yaw_now_cont += math_utils::WrapAngle(yaw_now - yaw_now_last, -180.0f, 180.0f);
+    yaw_now_last = yaw_now;
+
+    float yaw_measure = yaw_now;
+    if(path_yaw_dir == YawTurnDir::AUTO){
+        yaw_ref = yaw_now + math_utils::WrapAngle(yaw_ref - yaw_now, -180.0f, 180.0f);
+    } else {
+        yaw_measure = yaw_now_cont;
+    }
 
     const float yaw_ff = yawSlope(s_proj) * v_ref * kRadToDeg;
-    float omega_cmd = PID_Calculate(&pid_deg_pos, yaw_now, yaw_ref, yaw_ff);
+    float omega_cmd = PID_Calculate(&pid_deg_pos, yaw_measure, yaw_ref, yaw_ff);
     math_utils::Clamp(omega_cmd, -kYawOmegaLimit, kYawOmegaLimit);
     twist.deg_omega = omega_cmd;
 
@@ -678,6 +699,7 @@ void rebuildPath(uint8_t path_id){
 
     if(kChassisPathMode == ChassisPathMode::FIXED){
         path_yaw_phase = YawTurnPhase::NONE;
+        path_yaw_dir = YawTurnDir::AUTO;
         path_yaw_target_deg = 0.0f;
         chassis_path.setCoef(kChassisPathCoef, kChassisPathSegNum);
         return;
@@ -685,6 +707,7 @@ void rebuildPath(uint8_t path_id){
 
     if(path_id >= kPathPresetNum){
         path_yaw_phase = YawTurnPhase::NONE;
+        path_yaw_dir = YawTurnDir::AUTO;
         path_yaw_target_deg = 0.0f;
         chassis_path.clear();
         return;
@@ -692,6 +715,7 @@ void rebuildPath(uint8_t path_id){
 
     const PathPreset &preset = kPathPresets[path_id];
     path_yaw_phase = preset.yaw_phase;
+    path_yaw_dir = preset.yaw_dir;
     path_yaw_target_deg = preset.yaw_target_deg;
 
     HermitePath::Point points[HermitePath::kMaxSegNum + 1U]{};
@@ -718,14 +742,23 @@ void rebuildYawWindow(void){
     yaw_window_len     = 0.0f;
     yaw_from_deg       = vision_pose_msg.yaw_deg;
     yaw_delta_deg      = 0.0f;
+    yaw_now_cont       = yaw_from_deg;
+    yaw_now_last       = yaw_from_deg;
 
     if(path_yaw_phase == YawTurnPhase::NONE || !chassis_path.isValid()){
         return;
     }
 
-    yaw_delta_deg = math_utils::WrapAngle(path_yaw_target_deg - yaw_from_deg, -180.0f, 180.0f);
-    if(std::fabs(yaw_delta_deg) < 0.5f){
-        return;
+    const float short_delta = math_utils::WrapAngle(path_yaw_target_deg - yaw_from_deg, -180.0f, 180.0f);
+    if(std::fabs(short_delta) < 1.0f){
+        return;     // 已经在目标上，不因指定方向而强行转一圈
+    }
+
+    yaw_delta_deg = short_delta;
+    if(path_yaw_dir == YawTurnDir::CCW){
+        if(yaw_delta_deg < 0.0f) yaw_delta_deg += 360.0f;
+    } else if(path_yaw_dir == YawTurnDir::CW){
+        if(yaw_delta_deg > 0.0f) yaw_delta_deg -= 360.0f;
     }
 
     const float total_s = chassis_path.getTotalLength();
