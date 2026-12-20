@@ -91,6 +91,7 @@ enum class YawTurnPhase : uint8_t {
     END,  //终点前转
 };
 
+static constexpr float kYawEndMargin = 0.5f;   // END 模式转完时距终点的距离 m
 static constexpr float kYawMetersPer90  = 0.9f;     // 每 90° 摊多少米，唯一的核心旋钮
 static constexpr float kYawMinPathSpeed = 0.25f;    // 窗口内最小平移速度，防死锁
 static constexpr float kYawOmegaLimit   = 300.0f;   // 输出角速度限幅 deg/s
@@ -238,8 +239,8 @@ static constexpr HermitePath::Point kPathMoveToChangeArea1Points[] = {
     {2.473f, 0.651f},
     {5.726f, 0.513f},
     {9.067f, 0.559f},
-    {9.546f, 1.431f},
-    {8.828f, 2.057f},
+    {10.183f, 1.337f},
+    {9.228f, 2.057f},
     {4.632f, 1.994f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea1Dirs[] = {
@@ -247,10 +248,10 @@ static constexpr HermitePath::Direction kPathMoveToChangeArea1Dirs[] = {
     {0.302f, -1.065f},
     {1.27f, -0.523f},
     {1.814f, -0.025f},
-    {1.159f, 0.279f},
-    {-0.087f, 0.528f},
-    {-1.407f, 0.161f},
-    {-2.308f, -0.007f},
+    {1.163f, 0.132f},
+    {-0.084f, 1.584f},
+    {-1.583f, 0.181f},
+    {-2.528f, -0.008f},
 };
 
 //交换区去大地块区
@@ -310,15 +311,16 @@ static constexpr HermitePath::Direction kPathMoveToChangeArea3Dirs[] = {
 static constexpr HermitePath::Point kPathMoveToBallPoints[] = {
     {4.792f, 1.975f},
     {7.814f, 1.975f},
-    {8.956f, 2.049f},
+    {9.105f, 1.947f},
     {9.526f, 3.203f},
     {9.75f, 5.0f},
+
 };
 static constexpr HermitePath::Direction kPathMoveToBallDirs[] = {
     {1.581f, 0.0f},
-    {0.892f, 0.016f},
-    {0.348f, 0.218f},
-    {0.15f, 0.844f},
+    {0.953f, -0.216f},
+    {0.862f, 0.562f},
+    {0.152f, 0.854f},
     {0.0f, 0.988f},
 };
 
@@ -326,15 +328,15 @@ static constexpr HermitePath::Direction kPathMoveToBallDirs[] = {
 static constexpr HermitePath::Point kPathMoveToChangeArea4Points[] = {
     {9.714f, 4.506f},
     {9.554f, 3.006f},
-    {9.011f, 2.069f},
-    {7.836f, 1.975f},
+    {9.105f, 1.928f},
+    {7.836f, 2.025f},
     {4.716f, 1.975f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea4Dirs[] = {
     {-0.045f, -0.724f},
-    {-0.197f, -0.872f},
-    {-0.675f, -0.253f},
-    {-1.182f, 0.0f},
+    {-0.203f, -0.901f},
+    {-0.882f, -0.169f},
+    {-1.208f, 0.0f},
     {-1.716f, 0.0f},
 };
 /*------------------------------ 以上为 蓝场路径表 ------------------------------*/
@@ -364,8 +366,8 @@ static constexpr PathPreset kPathPresets[] = {
     makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs, YawTurnPhase::START, 90.0f),      // 3 CHANGE_AREA_2
     makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs, YawTurnPhase::END,    -90.0f),      // 4 GROUND_AREA_2
     makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, 90.0f),      // 5 CHANGE_AREA_3
-    makePreset(kPathMoveToBallPoints,        kPathMoveToBallDirs,        YawTurnPhase::END,     0.0f),      // 6 BALL
-    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, 90.0f),      // 7 CHANGE_AREA_4
+    makePreset(kPathMoveToBallPoints,        kPathMoveToBallDirs,        YawTurnPhase::END,     180.0f),      // 6 BALL
+    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, -90.0f),      // 7 CHANGE_AREA_4
 };
 
 static constexpr uint8_t kPathPresetNum =
@@ -734,7 +736,7 @@ void rebuildYawWindow(void){
         yaw_window_start_s = 0.0f;
         yaw_window_len     = len;
     } else {
-        float end_s = total_s - kPathBrakeDist;
+        float end_s = total_s - kYawEndMargin;
         if(end_s < 0.0f) end_s = 0.0f;
         yaw_window_start_s = (end_s > len) ? (end_s - len) : 0.0f;
         yaw_window_len     = end_s - yaw_window_start_s;
