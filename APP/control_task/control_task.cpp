@@ -277,7 +277,7 @@ void GlobalProcess(float dt){
         global_state = GlobalState::READY;
         fine_tune_latch = false;
         path_armed = false;
-        chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;  // 防止一进手动就转向 0°
+        chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;  // 防止一进手动就转向 0°
     }
 
     const bool swE_edge = !claw_button_claimed &&
@@ -308,7 +308,7 @@ void GlobalProcess(float dt){
                 // 阶段1：跑 Hermite 路径
                 if(PathMoveStep(ChassisPathId::SKY_AREA)){
                     fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+                    chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;
                 }
             } else {
                 // 阶段2：摇杆微调，按 swE 确认进入下一步
@@ -353,7 +353,7 @@ void GlobalProcess(float dt){
             if(!fine_tune_latch){
                 if(PathMoveStep(ChassisPathId::CHANGE_AREA_1)){
                     fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+                    chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;
                 }
             } else {
                 chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
@@ -397,7 +397,7 @@ void GlobalProcess(float dt){
                 const bool claw_done = ClawActionStep(claw::plan<pick_ground_ready>, path_done);
                 if(path_done && claw_done){
                     fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+                    chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;
                 }
                 if(global_state == GlobalState::FAULT){
                     chassis_cmd_msg.cmd_type = ControlMode::PATH_READY;
@@ -430,7 +430,7 @@ void GlobalProcess(float dt){
             if(!fine_tune_latch){
                 if(PathMoveStep(ChassisPathId::CHANGE_AREA_2)){
                     fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+                    chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;
                 }
             } else {
                 chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
@@ -464,7 +464,7 @@ void GlobalProcess(float dt){
             if(!fine_tune_latch){
                 if(PathMoveStep(ChassisPathId::GROUND_AREA_2)){
                     fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+                    chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;
                 }
             } else {
                 chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
@@ -495,7 +495,7 @@ void GlobalProcess(float dt){
             if(!fine_tune_latch){
                 if(PathMoveStep(ChassisPathId::CHANGE_AREA_3)){
                     fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+                    chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;
                 }
             } else {
                 chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
@@ -528,10 +528,24 @@ void GlobalProcess(float dt){
         } break;
 
         case GlobalState::MOVE_TO_BALL : {
+            static constexpr claw::Stage put_in[]=
+            {
+                claw::tail.riseTo(-400.0f).wait(1000U),
+                claw::parallel(
+                    claw::inner.gripTo(93.0f),
+                    claw::outer.gripTo(157.0f)
+                ),
+                claw::parallel(
+                    claw::inner.rotateTo(90.0f),
+                    claw::outer.rotateTo(90.0)
+                )
+            };
             if(!fine_tune_latch){
-                if(PathMoveStep(ChassisPathId::BALL)){
+                const bool path_done = PathMoveStep(ChassisPathId::BALL);
+                const bool claw_done = ClawActionStep(claw::plan<put_in>, path_done);
+                if(path_done && claw_done){
                     fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+                    chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;
                 }
             } else {
                 chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
@@ -556,7 +570,7 @@ void GlobalProcess(float dt){
             if(!fine_tune_latch){
                 if(PathMoveStep(ChassisPathId::CHANGE_AREA_4)){
                     fine_tune_latch = true;
-                    chassis_cmd_msg.yaw_deg = vision_pose_msg.yaw_deg;
+                    chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;
                 }
             } else {
                 chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;

@@ -12,6 +12,8 @@
 #include "WitMotionimu.hpp"
 
 #include "math_utils.hpp"
+#include "bsp_dwt.h"
+#include <cmath>
 
 
 uint8_t WitMotionimu::processByte(uint8_t byte){
@@ -81,6 +83,34 @@ uint8_t WitMotionimu::processByte(uint8_t byte){
                 newest_data_.pitch_deg = math_utils::WrapAngle(actual_data.pitch_deg, -180.0f, 180.0f);
                 newest_data_.yaw_deg = math_utils::WrapAngle(actual_data.yaw_deg, -180.0f, 180.0f);
 
+                // IMU只输出绝对角度帧(0x53)，这里只在收到新角度帧时用相邻帧差分得到角速度。
+                // 200Hz角度帧下 dt≈5ms；低通抑制差分噪声，供路径跟踪做连续阻尼。
+                constexpr float kRateLpfAlpha = 0.45f;
+                constexpr float kRateValidDtMin = 0.0015f;
+                constexpr float kRateValidDtMax = 0.030f;
+                constexpr float kRateAbsMaxDps = 900.0f;
+                if(has_last_frame_){
+                    const float dt = DWT_GetDeltaT(&last_frame_cyc_);
+                    if(dt >= kRateValidDtMin && dt <= kRateValidDtMax){
+                        const float dyaw = math_utils::WrapAngle(
+                            newest_data_.yaw_deg - last_yaw_deg_, -180.0f, 180.0f);
+                        const float raw_rate = dyaw / dt;
+                        if(std::fabs(raw_rate) <= kRateAbsMaxDps){
+                            yaw_rate_dps_ += kRateLpfAlpha * (raw_rate - yaw_rate_dps_);
+                        } else {
+                            yaw_rate_dps_ *= 0.95f;   // 瞬时异常值衰减，不直接采信
+                        }
+                    } else if(dt > kRateValidDtMax){
+                        yaw_rate_dps_ *= 0.8f;        // 掉帧/断流后慢慢衰减
+                    }
+                } else {
+                    last_frame_cyc_ = DWT->CYCCNT;
+                    has_last_frame_ = true;
+                }
+                last_yaw_deg_ = newest_data_.yaw_deg;
+                ++seq_;
+                newest_data_.yaw_rate_dps = yaw_rate_dps_;
+                newest_data_.seq = seq_;
                     
                 return 0x53;
             } 
