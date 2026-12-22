@@ -69,9 +69,9 @@ static S_RampPlanner planner_path_speed{};
 
 // 路径跟踪专用的位置环，只用 P：
 // 速度大小由前馈给定；积分项面对恒定的横向偏差会一直累积（积分饱和），破坏匀速，所以 Ki = 0。
-static PID_t pid_x_track{.Kp = 1.5f, .Ki = 0.0f, .Kd = 0.0f,
+static PID_t pid_x_track{.Kp = 1.7f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
-static PID_t pid_y_track{.Kp = 1.5f, .Ki = 0.0f, .Kd = 0.0f,
+static PID_t pid_y_track{.Kp = 1.7f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 
 static constexpr float kPathSpeed     = 1.4f;   // 巡航速度 m
@@ -79,7 +79,7 @@ static constexpr float kPathLookahead = 0.41f;   // 前瞻距离 m，只用于�
 static constexpr float kPathAccel     = 6.0f;   // 速度斜坡的加速度 m/s^2
 static constexpr float kPathJerk      = 60.0f;   // 速度斜坡的jerk m/s^3
 static constexpr float kPathBrakeDist = 1.5f;   // 距终点这么远开始线性降速 m
-static constexpr float kPathLatAccel  = 1.2f;   // 等效侧向加速度 m/s^2，越小越保守
+static constexpr float kPathLatAccel  = 1.5f;   // 等效侧向加速度 m/s^2，越小越保守
 static constexpr float kPathAngleSpan = 0.8f;   // 转弯减速前瞻距离 m
 static constexpr float kPathAngleDead = 3.0f;    // 转向角死区，度；小于它视为直线
 static constexpr float kPathDoneSpeed = 0.2f;   // 到位速度阈值 m/s

@@ -19,7 +19,7 @@ inline constexpr float contact_torque_nm = 0.8f;
 inline constexpr float contact_error_deg = 6.0f;
 inline constexpr float stall_speed_deg_s = 5.0f;
 inline constexpr uint32_t contact_ms = 100U;
-inline constexpr float slip_deg = 15.0f;
+inline constexpr float slip_deg = 20.0f;
 static_assert(open < closed && contact_torque_nm > 0 && hold_torque_nm > 0 && hold_torque_nm <= 6.0f);
 
 inline float limit(float deg) { return std::clamp(deg, open, closed); }

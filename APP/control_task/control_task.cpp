@@ -55,7 +55,7 @@ uint32_t rc_dwt_cnt{};        //记录上一次收到遥控器帧的时刻
 bool rc_dt_inited{false};     //标记 rc_dwt_cnt 是否已经初始化过
 //bool state_machine_block{false};
 
-static constexpr pub_chassis_cmd Max_Chassis_cmds = {ControlMode::PURELY_MANUAL ,1.5f, 1.5f, 180.0f, ChassisPathId::SKY_AREA};
+static constexpr pub_chassis_cmd Max_Chassis_cmds = {ControlMode::PURELY_MANUAL ,2.0f, 2.0f, 180.0f, ChassisPathId::SKY_AREA};
 
 static constexpr float kChannelValueMin = static_cast<float>(RmPocket::kChannelValueMin);
 static constexpr float kChannelValueMid = static_cast<float>(RmPocket::kChannelValueMid);
@@ -136,7 +136,7 @@ enum class GlobalState : uint8_t {
     FINISHED,               // 任务完成
     FAULT,                  // 异常
 };
-static constexpr bool kClawEnable = false;   // 调试用：false = 屏蔽上身动作，只测底盘路径
+static constexpr bool kClawEnable = true;   // 调试用：false = 屏蔽上身动作，只测底盘路径
 static GlobalState global_state = GlobalState::READY;
 static bool fine_tune_latch = false;   // 一段hermite路径跑完，进入摇杆微调
 static bool path_armed = false;        // 是否已经看到新路径的 done=false，防止吃上一条路径的旧 done
@@ -326,7 +326,7 @@ void GlobalProcess(float dt){
             static constexpr claw::Stage pick_sky_block_1[]={
                 claw::outer.close(GripProfile::Down),
 
-                claw::outer.riseTo(-1200.0f),
+                claw::outer.riseTo(-1300.0f),
                 claw::parallel(
                     claw::inner.rotateTo(-360.0f),
                     claw::inner.openAtOrBelow(-300.0f)
@@ -417,10 +417,10 @@ void GlobalProcess(float dt){
                     claw::outer.close(GripProfile::Up),
                     claw::inner.close(GripProfile::Up)
                 ),
-                claw::outer.riseTo(-115.0f),
-                claw::inner.riseTo(1215.0f),
-                claw::inner.rotateTo(45.0f),
-                claw::outer.rotateTo(-45.0f)
+                claw::outer.riseTo(-95.0f),
+                claw::inner.riseTo(1335.0f),
+                claw::inner.rotateTo(30.0f),
+                claw::outer.rotateTo(-30.0f)
             };
             // TODO 机构：取2大地块
             if(ClawActionStep(claw::plan<pick_ground_block_1>,swE_edge)){ nextStep(); }
@@ -481,10 +481,10 @@ void GlobalProcess(float dt){
                     claw::outer.close(GripProfile::Up),
                     claw::inner.close(GripProfile::Up)
                 ),
-                claw::outer.riseTo(-115.0f),
-                claw::inner.riseTo(1215.0f),
-                claw::inner.rotateTo(45.0f),
-                claw::outer.rotateTo(-45.0f)
+                claw::outer.riseTo(-95.0f),
+                claw::inner.riseTo(1335.0f),
+                claw::inner.rotateTo(30.0f),
+                claw::outer.rotateTo(-30.0f)
             };
             // TODO 机构：取2大地块
             if(ClawActionStep(claw::plan<pick_ground_block_1>,swE_edge)){ nextStep(); }
@@ -520,7 +520,7 @@ void GlobalProcess(float dt){
                     claw::outer.open(),
                     claw::inner.open()
                 ),
-                claw::tail.riseTo(-400.0f)
+                claw::tail.riseTo(-483.0f)
             };
             // TODO 机构：放下2大地块
             if(ClawActionStep(claw::plan<put_down_2>,swE_edge)){ nextStep(); }
@@ -530,14 +530,14 @@ void GlobalProcess(float dt){
         case GlobalState::MOVE_TO_BALL : {
             static constexpr claw::Stage put_in[]=
             {
-                claw::tail.riseTo(-400.0f).wait(1000U),
+                claw::tail.riseTo(-483.0f).wait(1000U),
                 claw::parallel(
                     claw::inner.gripTo(93.0f),
                     claw::outer.gripTo(157.0f)
                 ),
                 claw::parallel(
                     claw::inner.rotateTo(90.0f),
-                    claw::outer.rotateTo(90.0)
+                    claw::outer.rotateTo(-90.0)
                 )
             };
             if(!fine_tune_latch){
@@ -558,8 +558,7 @@ void GlobalProcess(float dt){
             chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
             PurelyManualProcess(dt);
             static constexpr claw::Stage pick_ball[]={
-                claw::tail.riseTo(-428.0f),
-                claw::tail.close(),
+                claw::tail.gripTo(108.0f),
                 claw::tail.riseTo(-600.0f)
             };
             // TODO 机构：夹球
