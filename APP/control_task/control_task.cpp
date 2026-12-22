@@ -136,7 +136,7 @@ enum class GlobalState : uint8_t {
     FINISHED,               // 任务完成
     FAULT,                  // 异常
 };
-static constexpr bool kClawEnable = true;   // 调试用：false = 屏蔽上身动作，只测底盘路径
+static constexpr bool kClawEnable = false;   // 调试用：false = 屏蔽上身动作，只测底盘路径
 static GlobalState global_state = GlobalState::READY;
 static bool fine_tune_latch = false;   // 一段hermite路径跑完，进入摇杆微调
 static bool path_armed = false;        // 是否已经看到新路径的 done=false，防止吃上一条路径的旧 done

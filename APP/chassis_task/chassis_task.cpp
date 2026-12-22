@@ -69,21 +69,29 @@ static S_RampPlanner planner_path_speed{};
 
 // 路径跟踪专用的位置环，只用 P：
 // 速度大小由前馈给定；积分项面对恒定的横向偏差会一直累积（积分饱和），破坏匀速，所以 Ki = 0。
-static PID_t pid_x_track{.Kp = 1.0f, .Ki = 0.0f, .Kd = 0.0f,
+static PID_t pid_x_track{.Kp = 1.5f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
-static PID_t pid_y_track{.Kp = 1.0f, .Ki = 0.0f, .Kd = 0.0f,
+static PID_t pid_y_track{.Kp = 1.5f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 
-static constexpr float kPathSpeed     = 0.7f;   // 巡航速度 m
+static constexpr float kPathSpeed     = 1.4f;   // 巡航速度 m
 static constexpr float kPathLookahead = 0.41f;   // 前瞻距离 m，只用于取前馈方向
 static constexpr float kPathAccel     = 6.0f;   // 速度斜坡的加速度 m/s^2
 static constexpr float kPathJerk      = 60.0f;   // 速度斜坡的jerk m/s^3
-static constexpr float kPathBrakeDist = 0.8f;   // 距终点这么远开始线性降速 m
+static constexpr float kPathBrakeDist = 1.5f;   // 距终点这么远开始线性降速 m
 static constexpr float kPathLatAccel  = 1.2f;   // 等效侧向加速度 m/s^2，越小越保守
 static constexpr float kPathAngleSpan = 0.8f;   // 转弯减速前瞻距离 m
 static constexpr float kPathAngleDead = 3.0f;    // 转向角死区，度；小于它视为直线
 static constexpr float kPathDoneSpeed = 0.2f;   // 到位速度阈值 m/s
 static constexpr float kPathDoneDist  = 0.2f;   // 到位剩余弧长阈值 m
+
+// 下坡路径（前 3.2m 下坡：去大地块区/拿球区）专用速度曲线
+static constexpr float kSlopeEntrySpeed   = 0.7f;        // 坡前 0~1m 的巡航速度 m/s
+static constexpr float kSlopeAccelStartS  = 1.0f;        // 下坡 1m 后开始线性加速 m
+static constexpr float kSlopeAccelEndS    = 3.2f;        // 下坡 3.2m 处结束加速 m
+static constexpr float kSlopePeakSpeed    = 2.2f;        // 坡末（3.2m）目标速度 m/s
+static constexpr float kSlopeDecelEndS    = 3.7f;        // 加速后线性回落到出口速度的结束弧长 m
+static constexpr float kSlopeExitSpeed    = kPathSpeed;  // 坡后/出口速度，与常规巡航一致 m/s
 
 // yaw 旋转时机
 enum class YawTurnPhase : uint8_t {
@@ -99,17 +107,17 @@ enum class YawTurnDir : uint8_t {
     CCW,        // 逆时针
 };
 
-static constexpr float kYawEndMargin = 0.1f;   // END 模式转完时距终点的距离 m
+static constexpr float kYawEndMargin = 0.05f;   // END 模式转完时距终点的距离 m
 static constexpr float kYawMetersPer90  = 0.9f;     // 每 90° 摊多少米，唯一的核心旋钮
 static constexpr float kYawMinPathSpeed = 0.25f;    // 窗口内最小平移速度，防死锁
-static constexpr float kYawOmegaLimit   = 150.0f;   // 输出角速度限幅 deg/s
+static constexpr float kYawOmegaLimit   = 180.0f;   // 输出角速度限幅 deg/s
 static constexpr float kYawDoneDeg      = 7.0f;     // 到位判定：yaw 误差阈值
 static constexpr float kYawDoneOmega    = 10.0f;    // 到位判定：角速度阈值 deg/s
 
 // 路径跟踪 yaw 控制（IMU 角度帧差分测 ω + IMU yaw 连续积分）
 static constexpr float kYawKp           = 3.0f;     // 角度外环 P, 1/s
 static constexpr float kYawKdRate       = 0.25f;    // 实测角速度内环阻尼
-static constexpr float kYawPhaseLeadS   = 0.12f;    // 参考/前馈相位超前, s
+static constexpr float kYawPhaseLeadS   = 0.15f;    // 参考/前馈相位超前, s
 static constexpr uint16_t kYawImuStaleMs = 60U;     // IMU超过这么久没新帧则角速度失效
 
 // 本次路径的 yaw 配置，rebuildPath() 里从 PathPreset 取出来
@@ -257,12 +265,12 @@ static constexpr float kChassisPathCoef[HermitePath::kMaxSegNum][8] = {
 /*------------------------------ 以下为 蓝场路径表 ------------------------------*/  
 //启动区去天空块区
 static constexpr HermitePath::Point kPathMoveToSkyAreaPoints[] = {
-    {0.0f, 0.0f},       // 起点（运行时用 vision 位姿覆盖，这里写什么都行）
-    {0.85f,4.214f},
+    {0.0f, 0.0f},
+    {0.85f, 4.514f},
 };
 static constexpr HermitePath::Direction kPathMoveToSkyAreaDirs[] = {
-    {0.0f, 0.0f},       // 起点方向（运行时自动算，这里写什么都行）
-    {0.85f,4.454f},
+    {0.908f, 4.503f},
+    {0.908f, 4.759f},
 };
 
 
@@ -291,26 +299,26 @@ static constexpr HermitePath::Direction kPathMoveToChangeArea1Dirs[] = {
 //交换区去大地块区
 static constexpr HermitePath::Point kPathMoveToGroundArea1Points[] = {
     {4.633f, 1.975f},
-    {7.836f, 1.975f},
-    {8.982f, 1.862f},
-    {9.536f, 1.037f},
+    {8.136f, 1.975f},
+    {9.182f, 1.862f},
+    {9.836f, 1.037f},
 };
 static constexpr HermitePath::Direction kPathMoveToGroundArea1Dirs[] = {
-    {1.011f, 0.0f},
-    {0.705f, -0.018f},
-    {0.332f, -0.299f},
-    {0.197f, -0.631f},
+    {1.106f, 0.0f},
+    {0.737f, -0.019f},
+    {0.326f, -0.293f},
+    {0.209f, -0.668f},
 };
 
 //大地块去交换区 
 static constexpr HermitePath::Point kPathMoveToChangeArea2Points[] = {
     {9.639f, 1.037f},
-    {8.828f, 2.045f},
+    {8.828f, 1.975f},
     {4.792f, 1.975f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea2Dirs[] = {
-    {-0.382f, 1.193f},
-    {-2.303f, 0.0f},
+    {-0.366f, 1.143f},
+    {-2.28f, 0.0f},
     {-2.948f, 0.0f},
 };
 
@@ -318,15 +326,15 @@ static constexpr HermitePath::Direction kPathMoveToChangeArea2Dirs[] = {
 //交换区回大地块区
 static constexpr HermitePath::Point kPathMoveToGroundArea2Points[] = {
     {4.633f, 1.975f},
-    {7.836f, 1.975f},
-    {8.982f, 1.862f},
-    {9.536f, 1.037f},
+    {8.136f, 1.975f},
+    {9.182f, 1.862f},
+    {9.836f, 0.787f},
 };
 static constexpr HermitePath::Direction kPathMoveToGroundArea2Dirs[] = {
-    {1.011f, 0.0f},
-    {0.705f, -0.018f},
-    {0.332f, -0.299f},
-    {0.197f, -0.631f},
+    {1.106f, 0.0f},
+    {0.737f, -0.019f},
+    {0.358f, -0.322f},
+    {0.249f, -0.799f},
 };
 
 //大地块区回交换区
@@ -344,18 +352,18 @@ static constexpr HermitePath::Direction kPathMoveToChangeArea3Dirs[] = {
 //交换区去拿球区
 static constexpr HermitePath::Point kPathMoveToBallPoints[] = {
     {4.792f, 1.975f},
-    {7.814f, 1.975f},
-    {9.105f, 1.947f},
-    {9.526f, 3.203f},
+    {7.814f, 1.945f},
+    {9.305f, 1.947f},
+    {9.639f, 3.147f},
     {9.75f, 5.0f},
 
 };
 static constexpr HermitePath::Direction kPathMoveToBallDirs[] = {
     {1.581f, 0.0f},
-    {0.953f, -0.216f},
-    {0.862f, 0.562f},
-    {0.152f, 0.854f},
-    {0.0f, 0.988f},
+    {1.619f, -0.298f},
+    {0.859f, 0.64f},
+    {0.15f, 0.845f},
+    {0.0f, 1.013f},
 };
 
 //拿球区区回交换区
@@ -616,6 +624,31 @@ static float yawWindowSpeedLimit(float s_proj){
     return kWheelSpeedMax / (1.0f + slope * kWheelRadiusMax);
 }
 
+// 是否是从交换区出发、前 3.2m 为下坡的路径
+static bool isSlopeStartPath(uint8_t path_id){
+    return path_id == static_cast<uint8_t>(ChassisPathId::GROUND_AREA_1) ||
+           path_id == static_cast<uint8_t>(ChassisPathId::GROUND_AREA_2) ||
+           path_id == static_cast<uint8_t>(ChassisPathId::BALL);
+}
+
+// 下坡路径期望速度：0~1m 入口速度，1~3.2m 线性升到峰值，3.2~3.7m 线性回落到出口速度
+static float slopePathSpeedTarget(float s_proj){
+    if(s_proj <= kSlopeAccelStartS){
+        return kSlopeEntrySpeed;
+    }
+    if(s_proj <= kSlopeAccelEndS){
+        const float u = (s_proj - kSlopeAccelStartS) /
+                        (kSlopeAccelEndS - kSlopeAccelStartS);
+        return kSlopeEntrySpeed + (kSlopePeakSpeed - kSlopeEntrySpeed) * u;
+    }
+    if(s_proj <= kSlopeDecelEndS){
+        const float u = (s_proj - kSlopeAccelEndS) /
+                        (kSlopeDecelEndS - kSlopeAccelEndS);
+        return kSlopePeakSpeed + (kSlopeExitSpeed - kSlopePeakSpeed) * u;
+    }
+    return kSlopeExitSpeed;
+}
+
 // 路径开始时重置 yaw 估计：以当前 IMU yaw 作为连续角起点
 static void resetYawEstimator(void){
     yaw_fused_cont = imu_data_msg.yaw_deg;
@@ -691,13 +724,22 @@ void ChassisForPathTracking(){
     }
 
     // 剩余路程 → 收尾降速
+    const bool slope_path = isSlopeStartPath(static_cast<uint8_t>(chassis_cmd_msg.path_id));
+    const float base_speed = slope_path ? kSlopeExitSpeed : kPathSpeed;
+
     float speed_scale = (total_s - s_proj) / kPathBrakeDist;
     math_utils::Clamp(speed_scale, 0.0f, 1.0f);
-    const float v_end_tar = kPathSpeed * speed_scale;
+    const float v_end_tar = base_speed * speed_scale;
     const float v_corner = cornerSpeedLimitByAngle(s_proj);              // 过弯限速
     const float v_yaw = yawWindowSpeedLimit(s_proj);                     // 旋转窗口限速
 
-    float v_tar = (v_corner < v_end_tar) ? v_corner : v_end_tar;
+    // 下坡路径按坡段速度曲线，其余路径保持匀速；再统一被终点/过弯/旋转窗口限速约束
+    const float v_des = slope_path ? slopePathSpeedTarget(s_proj) : kPathSpeed;
+
+    float v_tar = (v_des < v_end_tar) ? v_des : v_end_tar;
+    if(v_corner < v_tar){
+        v_tar = v_corner;
+    }
     if(v_yaw < v_tar){
         v_tar = v_yaw;
     }
