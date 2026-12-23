@@ -32,7 +32,7 @@ constexpr float kRiseStickSpeedDegS = 360.0f;
 //旋转速度限制
 constexpr float kRotateStickSpeedDegS = 180.0f;
 //夹爪速度限制
-constexpr float kGripStickSpeedDegS =480.0f;
+constexpr float kGripStickSpeedDegS =540.0f;
 //高擎限位
 constexpr float kOuterRotateMinDeg = -180.0f;
 constexpr float kOuterRotateMaxDeg = 180.0f;

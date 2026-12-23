@@ -69,24 +69,24 @@ static S_RampPlanner planner_path_speed{};
 
 // 路径跟踪专用的位置环，只用 P：
 // 速度大小由前馈给定；积分项面对恒定的横向偏差会一直累积（积分饱和），破坏匀速，所以 Ki = 0。
-static PID_t pid_x_track{.Kp = 1.7f, .Ki = 0.0f, .Kd = 0.0f,
+static PID_t pid_x_track{.Kp = 2.2f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
-static PID_t pid_y_track{.Kp = 1.7f, .Ki = 0.0f, .Kd = 0.0f,
+static PID_t pid_y_track{.Kp = 2.2f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 
-static constexpr float kPathSpeed     = 1.4f;   // 巡航速度 m
-static constexpr float kPathLookahead = 0.41f;   // 前瞻距离 m，只用于取前馈方向
-static constexpr float kPathAccel     = 6.0f;   // 速度斜坡的加速度 m/s^2
+static constexpr float kPathSpeed     = 2.0f;   // 巡航速度 m
+static constexpr float kPathLookahead = 0.46f;   // 前瞻距离 m，只用于取前馈方向
+static constexpr float kPathAccel     = 7.0f;   // 速度斜坡的加速度 m/s^2
 static constexpr float kPathJerk      = 60.0f;   // 速度斜坡的jerk m/s^3
-static constexpr float kPathBrakeDist = 1.5f;   // 距终点这么远开始线性降速 m
-static constexpr float kPathLatAccel  = 1.5f;   // 等效侧向加速度 m/s^2，越小越保守
+static constexpr float kPathBrakeDist = 1.8f;   // 距终点这么远开始线性降速 m
+static constexpr float kPathLatAccel  = 1.9f;   // 等效侧向加速度 m/s^2，越小越保守
 static constexpr float kPathAngleSpan = 0.8f;   // 转弯减速前瞻距离 m
 static constexpr float kPathAngleDead = 3.0f;    // 转向角死区，度；小于它视为直线
 static constexpr float kPathDoneSpeed = 0.2f;   // 到位速度阈值 m/s
 static constexpr float kPathDoneDist  = 0.2f;   // 到位剩余弧长阈值 m
 
 // 下坡路径（前 3.2m 下坡：去大地块区/拿球区）专用速度曲线
-static constexpr float kSlopeEntrySpeed   = 0.7f;        // 坡前 0~1m 的巡航速度 m/s
+static constexpr float kSlopeEntrySpeed   = 1.0f;        // 坡前 0~1m 的巡航速度 m/s
 static constexpr float kSlopeAccelStartS  = 1.0f;        // 下坡 1m 后开始线性加速 m
 static constexpr float kSlopeAccelEndS    = 3.2f;        // 下坡 3.2m 处结束加速 m
 static constexpr float kSlopePeakSpeed    = 2.2f;        // 坡末（3.2m）目标速度 m/s
@@ -115,9 +115,9 @@ static constexpr float kYawDoneDeg      = 7.0f;     // 到位判定：yaw 误差
 static constexpr float kYawDoneOmega    = 10.0f;    // 到位判定：角速度阈值 deg/s
 
 // 路径跟踪 yaw 控制（IMU 角度帧差分测 ω + IMU yaw 连续积分）
-static constexpr float kYawKp           = 3.0f;     // 角度外环 P, 1/s
-static constexpr float kYawKdRate       = 0.25f;    // 实测角速度内环阻尼
-static constexpr float kYawPhaseLeadS   = 0.15f;    // 参考/前馈相位超前, s
+static constexpr float kYawKp           = 2.2f;     // 角度外环 P, 1/s
+static constexpr float kYawKdRate       = 0.55f;    // 实测角速度内环阻尼
+static constexpr float kYawPhaseLeadS   = 0.12f;    // 参考/前馈相位超前, s
 static constexpr uint16_t kYawImuStaleMs = 60U;     // IMU超过这么久没新帧则角速度失效
 
 // 本次路径的 yaw 配置，rebuildPath() 里从 PathPreset 取出来
@@ -411,7 +411,7 @@ static constexpr PathPreset kPathPresets[] = {
     makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs, YawTurnPhase::END,    -90.0f,YawTurnDir::CCW),      // 4 GROUND_AREA_2
     makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, 90.0f,YawTurnDir::CW),      // 5 CHANGE_AREA_3
     makePreset(kPathMoveToBallPoints,        kPathMoveToBallDirs,        YawTurnPhase::END,     180.0f,YawTurnDir::CCW),      // 6 BALL
-    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, -90.0f,YawTurnDir::CW),      // 7 CHANGE_AREA_4
+    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, -90.0f,YawTurnDir::CCW),      // 7 CHANGE_AREA_4
 };
 
 static constexpr uint8_t kPathPresetNum =
