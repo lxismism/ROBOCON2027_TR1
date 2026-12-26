@@ -16,6 +16,8 @@
 #pragma once
 
 #include "gpio.h"
+#include "odometry.hpp"
+#include "speed_plan.hpp"
 
 #include "MotorBase.hpp"
 #include "CanBus.hpp"
@@ -82,16 +84,28 @@ public:
         homing_way_ = homing_way;
         edge_at_zero_ = edge_at_zero;
     }
-    void setVelocity(Velocity_t target_velocity);
+    void setVelocity(Velocity_t target);
     void stop(void);                 // 原地保持：舵轮锁住当前角度，驱动轮零速
     void homing(void);
     bool IsReady(void) { return hashoming_; }
     Velocity_t getVelocity(){ return current_velocity_; }
-    void updateWheelState(){
-        updateDirDeg();
-        updateSpeed();        
-    }
+    bool directionOnline() const{ return !dirmotor_->isOffline(); }
 
+    // 同一轮的 CAN 反馈一次取完，临界区外再换算角度和线速度。
+    struct Feedback {
+        float sum_deg, dps, current, duty;
+        uint32_t ms, seq;
+    };
+    Feedback feedback{};
+    void updateWheelState(){
+        const auto mask = __get_PRIMASK();
+        __disable_irq();
+        feedback = {dirmotor_->getSumDeg(), drivemotor_->getDegSpeed(), drivemotor_->motorCurrent(),
+                    drivemotor_->duty(), drivemotor_->sampleMs(), drivemotor_->sampleSeq()};
+        __set_PRIMASK(mask);
+        updateDirDeg();
+        updateSpeed();
+    }
 
 private:
     static constexpr float kWheelDiameter = 0.104f;     //轮径
@@ -124,17 +138,17 @@ private:
 /*------------------------------homing----------------------------*/
 
     Velocity_t current_velocity_{};
-    Velocity_t last_velocity_{};
+
     float wheel_sum_deg_{0.0f};
 
     void updateDirDeg(){
-        wheel_sum_deg_ = dirmotor_->getSumDeg() / kWheelDirReduction;
+        wheel_sum_deg_ = feedback.sum_deg / kWheelDirReduction;
         current_velocity_.dir_deg = math_utils::WrapAngle(wheel_sum_deg_ - deg_offset_,
             -180.0f, 180.0f);
     }
 
     void updateSpeed(){
-        current_velocity_.speed = drivemotor_->getDegSpeed() * kDegToRad * kWheelRadmeter / kWheelDriveReduction;
+        current_velocity_.speed = feedback.dps * kDegToRad * kWheelRadmeter / kWheelDriveReduction;
     }
 
 };
@@ -157,6 +171,16 @@ public:
     }
 
     void run(const ChassisTwist &cmd);
+    const SteerWheel::Feedback &feedback(unsigned i) const{ return steerwheels_[i].feedback; }
+    Velocity_t wheel(unsigned i){ return steerwheels_[i].getVelocity(); }
+    Velocity_t target(unsigned i) const{ return velocitys_[i]; }
+
+    motion::Estimator estimate{};
+    uint32_t wheel_ms[4]{};
+    float residual{};
+    bool wheel_valid{};
+    bool drive_feedback_valid{};
+
     void stop(void);
 
     void homing(void){
@@ -180,9 +204,7 @@ public:
     }
 
     void updateChassisState(const pub_imu_data &imu_data){
-        for(uint8_t i = 0; i < kWheelNum; ++i){
-            steerwheels_[i].updateWheelState();
-        }
+        snapshot();
         ForWardKine(imu_data);
     }
 
@@ -196,26 +218,17 @@ public:
 private:
 
 
-    //ky,kx的值即便在同一个机器人上，也应该是可以不同的，其中，它的原点取决于你想让机器人自转时，绕机器人的哪个点旋转
-    static constexpr float ky0 = 0.22125f;  //ky的含义是，点到x轴的距离
-    static constexpr float kx0 = 0.25f; //kx的含义是，点到y轴的距离
-    static constexpr float ky1 = 0.22125f;  //ky的含义是，点到x轴的距离
-    static constexpr float kx1 = 0.25f; //kx的含义是，点到y轴的距离
-    static constexpr float ky2 = 0.22125f;  //ky的含义是，点到x轴的距离
-    static constexpr float kx2 = 0.25f; //kx的含义是，点到y轴的距离
-    static constexpr float ky3 = 0.22125f;  //ky的含义是，点到x轴的距离
-    static constexpr float kx3 = 0.25f; //kx的含义是，点到y轴的距离
-
     static constexpr float kWheelsRestDeg[kWheelNum]{
-        std::atan2(kx0, -ky0) * kRadToDeg,
-        std::atan2(-kx1, -ky1) * kRadToDeg,
-        std::atan2(-kx2, ky2) * kRadToDeg,
-        std::atan2(kx3, ky3) * kRadToDeg
+        std::atan2(motion::kWheelX[0], -motion::kWheelY[0])*kRadToDeg,
+        std::atan2(motion::kWheelX[1], -motion::kWheelY[1])*kRadToDeg,
+        std::atan2(motion::kWheelX[2], -motion::kWheelY[2])*kRadToDeg,
+        std::atan2(motion::kWheelX[3], -motion::kWheelY[3])*kRadToDeg
     };
-
+    uint32_t run_time_{}, consumed_seq_[4]{}, sample_seq_[4]{}, batch_ms_{};
+    void snapshot();
     static constexpr std::array<float, 4> kDriveSign{1.0f, 1.0f, 1.0f, -1.0f}; //由于机械安装问题，每个轮子正转方向可能不一样，这个符号表以测试结果为准
 
-    static constexpr float kWheelMaxSpeed = 2.5f;   //最大轮速，这个跟限制底盘最大移动速度不是一回事，它是为了避免解算时算出的单个轮子速度超过电机物理极限设计的
+    static constexpr float kWheelMaxSpeed = motion::kMaxWheelSpeed;   //最大轮速，这个跟限制底盘最大移动速度不是一回事，它是为了避免解算时算出的单个轮子速度超过电机物理极限设计的
 
     SteerWheel steerwheels_[kWheelNum]{};
     Velocity_t velocitys_[kWheelNum]{};
@@ -223,16 +236,11 @@ private:
 
     float acc_x_{};       // 底盘实际 x 加速度 m/s^2
     float acc_y_{};       // 底盘实际 y 加速度 m/s^2
-    float last_vx_{};     // 上一次的 vx，用于差分
-    float last_vy_{};     // 上一次的 vy，用于差分
 
     ChassisPose cur_world_pose_{};
-    ChassisPose chassis_target_pose_{};
+
 
     float rest_time_{};
-    uint32_t DWT_rest_cnt_{}; //这个是为了计算静止时间设置的
-    
-    uint32_t DWT_cnt_{};    //这个是为了积分出位置设置的
 
     /**
      * @brief   稀释函数，即当有一个轮子速度超过设置的最大轮速
@@ -268,7 +276,7 @@ private:
         cur_world_pose_.x = 0.0f;
         cur_world_pose_.y = 0.0f;
         cur_world_pose_.yaw_deg = 0.0f;
-        DWT_cnt_ = 0U;
+        estimate={};wheel_valid=false;
     }
 
 };

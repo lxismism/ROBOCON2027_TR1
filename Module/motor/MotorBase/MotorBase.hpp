@@ -46,8 +46,22 @@ public:
         
     }
     void setDegWithSpeed(float deg, float deg_speed){
+        const auto mask = __get_PRIMASK();
+        __disable_irq();
         ref_deg_ = deg;
         ref_deg_speed_ = deg_speed;
+        track_trajectory_ = false;
+        __set_PRIMASK(mask);
+    }
+
+    // DEG_WITH_SPEED 模式，外部已规划的累计角度与有符号角速度前馈（°、°/s）。
+    void setDegTrajectory(float deg, float deg_speed){
+        const auto mask = __get_PRIMASK();
+        __disable_irq();
+        ref_deg_ = deg;
+        ref_deg_speed_ = deg_speed;
+        track_trajectory_ = true;
+        __set_PRIMASK(mask);
     }
 
     void setMit(float ref_deg, float ref_deg_speed, float ref_torque){
@@ -115,6 +129,7 @@ private:
     PID_t deg_pid_{};
     MIT_t mit_{};
     S_RampPlanner deg_planner_{};
+    bool track_trajectory_{false};
     OutputType output_type_{};
     void pidDegUpdate(void) {
         ref_deg_speed_ = PID_Calculate(&deg_pid_, sum_deg_, ref_deg_);
@@ -126,8 +141,17 @@ private:
     }
 
     void pidDegWithSpeedUpdate(void){
-        ramp_deg_ = deg_planner_.computeOutput(ref_deg_, ref_deg_speed_);
-        ramp_deg_speed_ = PID_Calculate(&deg_pid_, sum_deg_, ramp_deg_, deg_planner_.getAccel());
+        // CAN 发送任务和指令发布任务可能互相抢占，三个量取同一拍。
+        const auto mask = __get_PRIMASK();
+        __disable_irq();
+        const float angle = ref_deg_;
+        const float speed = ref_deg_speed_;
+        const bool tracking = track_trajectory_;
+        __set_PRIMASK(mask);
+
+        ramp_deg_ = tracking ? angle : deg_planner_.computeOutput(angle, speed);
+        const float feedforward = tracking ? speed : deg_planner_.getAccel();
+        ramp_deg_speed_ = PID_Calculate(&deg_pid_, sum_deg_, ramp_deg_, feedforward);
         cmd_ = PID_Calculate(&deg_speed_pid_, deg_speed_, ramp_deg_speed_);
     }
 

@@ -1,79 +1,26 @@
-/**
- * @file chassis_solution.cpp
- * @author lxlx (1729649497@qq.com)
- * @brief 
- * @version 0.1
- * @date 2026-11-08
- * 
- * @copyright Copyright (c) 2026
- * 
- */
-
-
 #include "chassis_solution.hpp"
-
-#include "matrix_f32.hpp"
-#include "math_utils.hpp"
-
 #include "bsp_dwt.h"
-
-using matrix_utils::Matrix;
-using matrix_utils::Inv;
-using matrix_utils::Trans;
-using matrix_utils::Vector;
-
 
 static constexpr float kMaxDt = 0.02f;
 static constexpr float kHomeBecauseOfRest = 0.2f;
 
-
-/**
-* @brief Set the Velocity object,update state before use, unless current_celocity won't update
-* 
-* @param target_velocity 
-*/
-void SteerWheel::setVelocity(Velocity_t target_velocity){
-
-    float deg_output = 0.0f;        //由于电机位置环的输入是累计的绝对角度，所以此处也必须用舵轮的累计角度计算，输入和输出必须匹配
-    float degspeed_output = 0.0f;
-    float diff = target_velocity.dir_deg - current_velocity_.dir_deg;
-
-
-    if(diff > 90.0f){
-        if(diff > 270.0f){
-            target_velocity.dir_deg -= 360.0f;
-
-        } else{
-            target_velocity.dir_deg -= 180.0f;
-            target_velocity.speed = -target_velocity.speed;
-        }
+void SteerWheel::setVelocity(Velocity_t target){
+    float diff = target.dir_deg - current_velocity_.dir_deg;
+    if(std::fabs(diff) > 270.0f){
+        diff -= std::copysign(360.0f, diff);
+    } else if(std::fabs(diff) > 90.0f){
+        diff -= std::copysign(180.0f, diff);
+        target.speed = -target.speed;
     }
-    else if(diff < -90.0f){
-        if(diff < -270.0f){
-            target_velocity.dir_deg += 360.0f;
-            
-        } else{
-            target_velocity.dir_deg += 180.0f;
-            target_velocity.speed = -target_velocity.speed;
-        }
-    }
-    diff = target_velocity.dir_deg - current_velocity_.dir_deg;
-    
 
-    deg_output = (wheel_sum_deg_ + diff) * kWheelDirReduction;
-    degspeed_output = (target_velocity.speed) * kRadToDeg * kWheelDriveReduction / kWheelRadmeter; 
-
+    // 累计角交给电机内部的 S 曲线规划，驱动轮按本轮舵角误差补偿。
+    const float deg_output = (wheel_sum_deg_ + diff) * kWheelDirReduction;
     dirmotor_->setDegWithSpeed(deg_output, dirmotor_->kMaxDegSpeed);
-
     const float steer_err = deg_output - dirmotor_->getSumDeg();
-    const float drive_scale = std::fmaxf(0.0f, std::cos(steer_err * kDegToRad));
-    drivemotor_->setDegSpeed(degspeed_output * drive_scale);
-
+    const float scale = std::fmax(0.0f, std::cos(steer_err * kDegToRad));
+    drivemotor_->setDegSpeed(target.speed * kRadToDeg * kWheelDriveReduction / kWheelRadmeter * scale);
 }
 
-/**
- * @brief 原地保持：目标角 = 当前累计角，驱动轮速度给 0
- */
 void SteerWheel::stop(void){
     dirmotor_->setDegWithSpeed(wheel_sum_deg_ * kWheelDirReduction, dirmotor_->kMaxDegSpeed);
     drivemotor_->setDegSpeed(0.0f);
@@ -158,135 +105,106 @@ void SteerWheel::homing(void){
 }
 
 void SteerChassis::run(const ChassisTwist &twist){
-
+    float dt = std::clamp(DWT_GetDeltaT(&run_time_), 0.0001f, 0.002f);
     const float yaw = cur_world_pose_.yaw_deg * kDegToRad;
-    const float vx = twist.vx * std::cos(yaw) + twist.vy * std::sin(yaw);
-    const float vy = -twist.vx * std::sin(yaw) + twist.vy * std::cos(yaw);
-    const float omega = twist.deg_omega * kDegToRad; 
-
-    if(std::fabs(vx) < 0.01f &&
-       std::fabs(vy) < 0.01f &&
-       std::fabs(omega) < 0.01f){
-
-        velocitys_[0].speed = 0.0f;
-        velocitys_[1].speed = 0.0f;
-        velocitys_[2].speed = 0.0f;
-        velocitys_[3].speed = 0.0f;
-
-        float dt = DWT_GetDeltaT(&DWT_rest_cnt_);
-
-        if(dt < kMaxDt){
-            rest_time_ += dt;
+    float vx = twist.vx, vy = twist.vy;
+    const float speed = std::sqrt(vx * vx + vy * vy);
+    if(speed > motion::kMaxChassisSpeed){
+        vx *= motion::kMaxChassisSpeed / speed;
+        vy *= motion::kMaxChassisSpeed / speed;
+    }
+    const float body_vx = vx * std::cos(yaw) + vy * std::sin(yaw);
+    const float body_vy = -vx * std::sin(yaw) + vy * std::cos(yaw);
+    const float omega = twist.deg_omega * kDegToRad;
+    const bool rest = speed < 0.01f && std::abs(omega) < 0.01f;
+    rest_time_ = rest ? std::min(rest_time_ + dt, 1.0f) : 0;
+    for(uint8_t i = 0; i < kWheelNum; ++i){
+        if(!drive_feedback_valid || !steerwheels_[i].directionOnline()){
+            stop();
+            return;
         }
-        
-        if(rest_time_ > kHomeBecauseOfRest){
-            for(uint8_t i = 0; i < kWheelNum; ++i){
+        if(rest){
+            velocitys_[i].speed = 0.0f;
+            if(rest_time_ > kHomeBecauseOfRest){
                 velocitys_[i].dir_deg = kWheelsRestDeg[i];
             }
+        } else {
+            const float u = body_vx - omega * motion::kWheelY[i];
+            const float v = body_vy + omega * motion::kWheelX[i];
+            velocitys_[i] = {std::atan2(v, u) * kRadToDeg, std::sqrt(u * u + v * v) * kDriveSign[i]};
         }
-    } else {
-        rest_time_ = 0.0f;
-
-        velocitys_[0].speed = kDriveSign[0] * (std::sqrt((vx - omega * ky0) * (vx - omega * ky0) + 
-                                     (vy + omega * kx0) * (vy + omega * kx0)));
-        velocitys_[1].speed = kDriveSign[1] * (std::sqrt((vx - omega * ky1) * (vx - omega * ky1) + 
-                                     (vy - omega * kx1) * (vy - omega * kx1)));
-        velocitys_[2].speed = kDriveSign[2] * (std::sqrt((vx + omega * ky2) * (vx + omega * ky2) + 
-                                     (vy - omega * kx2) * (vy - omega * kx2)));
-        velocitys_[3].speed = kDriveSign[3] * (std::sqrt((vx + omega * ky3) * (vx + omega * ky3) + 
-                                     (vy + omega * kx3) * (vy + omega * kx3)));
-
-        desaturate();
-        
-        velocitys_[0].dir_deg = std::atan2(vy + omega * kx0 , vx - omega * ky0) * kRadToDeg;
-        velocitys_[1].dir_deg = std::atan2(vy - omega * kx1 , vx - omega * ky1) * kRadToDeg;
-        velocitys_[2].dir_deg = std::atan2(vy - omega * kx2 , vx + omega * ky2) * kRadToDeg;
-        velocitys_[3].dir_deg = std::atan2(vy + omega * kx3 , vx + omega * ky3) * kRadToDeg;
-        
     }
-
-
+    desaturate();
     for(uint8_t i = 0; i < kWheelNum; ++i){
         steerwheels_[i].setVelocity(velocitys_[i]);
     }
-
 }
 
 void SteerChassis::stop(void){
+    rest_time_ = 0;
     for(uint8_t i = 0; i < kWheelNum; ++i){
+        velocitys_[i] = {wheel(i).dir_deg, 0};
         steerwheels_[i].stop();
     }
 }
 
+void SteerChassis::snapshot(){
+    for(unsigned i = 0; i < 4; ++i){
+        auto &sw = steerwheels_[i];
+        sw.updateWheelState();
+        wheel_ms[i] = sw.feedback.ms;
+        sample_seq_[i] = sw.feedback.seq;
+    }
+}
+
 void SteerChassis::ForWardKine(const pub_imu_data &imu_data){
-
-    float dt = DWT_GetDeltaT(&DWT_cnt_);        //单位:s
-    if(dt > kMaxDt) return;
-    if(dt <= 1e-6f) dt = 1e-6f;
-
-
-    static constexpr Matrix<8, 3> JChassisToWheel{
-        1, 0, -ky0,
-        0, 1,  kx0,
-        1, 0, -ky1,
-        0,1,-kx1,
-       1,0, ky2,
-       0,1,-kx2,
-       1,0, ky3,
-       0,1, kx3,        
-    };
-
-    //伪逆矩阵
-    static const Matrix<3, 8> JChassisToWheelPinv = 
-        Inv(Trans(JChassisToWheel) * JChassisToWheel) * Trans(JChassisToWheel);     
-
-
-
-    //     FK 里每个轮子取一次，存成局部变量
-    const Velocity_t w0 = steerwheels_[0].getVelocity();
-    const Velocity_t w1 = steerwheels_[1].getVelocity();
-    const Velocity_t w2 = steerwheels_[2].getVelocity();
-    const Velocity_t w3 = steerwheels_[3].getVelocity();
-
-    // 轮速的矩阵
-    Matrix<8, 1> JWheelsVelocity{
-        kDriveSign[0] * w0.speed * std::cos(w0.dir_deg * kDegToRad),
-        kDriveSign[0] * w0.speed * std::sin(w0.dir_deg * kDegToRad),
-        kDriveSign[1] * w1.speed * std::cos(w1.dir_deg * kDegToRad),
-        kDriveSign[1] * w1.speed * std::sin(w1.dir_deg * kDegToRad),
-        kDriveSign[2] * w2.speed * std::cos(w2.dir_deg * kDegToRad),
-        kDriveSign[2] * w2.speed * std::sin(w2.dir_deg * kDegToRad),
-        kDriveSign[3] * w3.speed * std::cos(w3.dir_deg * kDegToRad),
-        kDriveSign[3] * w3.speed * std::sin(w3.dir_deg * kDegToRad)
-    };
-
-    //底盘旋量
-    Vector<3> twist{};
-
+    uint32_t now = HAL_GetTick();
     cur_world_pose_.yaw_deg = imu_data.yaw_deg;
-    const float yaw = imu_data.yaw_deg * kDegToRad;
-    //旋转矩阵
-    const Matrix<3, 3> JVehicleToWorld{
-        std::cos(yaw),-std::sin(yaw), 0.0f,
-        std::sin(yaw), std::cos(yaw), 0.0f,
-                   0.0f,             0.0f, 1.0f
-    };
-
-    twist = JVehicleToWorld * JChassisToWheelPinv * JWheelsVelocity;
-
-    const float last_vx = chassis_actual_twist_.vx;   // 保存上一时刻速度，用于差分
-    const float last_vy = chassis_actual_twist_.vy;
-
-    chassis_actual_twist_.vx = twist(0, 0);
-    chassis_actual_twist_.vy = twist(1, 0);
-    chassis_actual_twist_.deg_omega = twist(2, 0) * kRadToDeg;
-
-    cur_world_pose_.x += chassis_actual_twist_.vx * dt;
-    cur_world_pose_.y += chassis_actual_twist_.vy * dt;
-
-    // 加速度 = 速度变化量 / dt，再经一阶低通抑制轮速噪声
-    constexpr float kAccLpfAlpha = 0.1f;
-    acc_x_ += kAccLpfAlpha * ((chassis_actual_twist_.vx - last_vx) / dt - acc_x_);
-    acc_y_ += kAccLpfAlpha * ((chassis_actual_twist_.vy - last_vy) / dt - acc_y_);
-    
+    estimate.predict(now);
+    unsigned fresh_mask = 0, available_mask = 0;
+    drive_feedback_valid = true;
+    for(unsigned i = 0; i < 4; ++i){
+        // 手动和自动共用停车条件，FK 另按 12 ms 筛选观测。
+        if(!sample_seq_[i] || now - wheel_ms[i] > 20){
+            drive_feedback_valid = false;
+        }
+        if(sample_seq_[i] && now - wheel_ms[i] <= 12 && steerwheels_[i].directionOnline()){
+            available_mask |= 1U << i;
+            if(sample_seq_[i] != consumed_seq_[i]){
+                fresh_mask |= 1U << i;
+            }
+        }
+    }
+    wheel_valid = __builtin_popcount(available_mask) >= 3 && now - batch_ms_ <= 15;
+    if(__builtin_popcount(fresh_mask) < 3 || (fresh_mask != 15 && now - batch_ms_ < 8)){
+        return;
+    }
+    float ux[4], uy[4];
+    for(unsigned i = 0; i < 4; ++i){
+        auto w = wheel(i);
+        ux[i] = w.speed * kDriveSign[i] * std::cos(w.dir_deg * kDegToRad);
+        uy[i] = w.speed * kDriveSign[i] * std::sin(w.dir_deg * kDegToRad);
+        if(fresh_mask & (1U << i)){
+            consumed_seq_[i] = sample_seq_[i];
+        }
+    }
+    auto obs = motion::solve(ux, uy, fresh_mask);
+    if(!obs.valid){
+        return;
+    }
+    float yaw = imu_data.yaw_deg * kDegToRad;
+    float vx = obs.vx * std::cos(yaw) - obs.vy * std::sin(yaw);
+    float vy = obs.vx * std::sin(yaw) + obs.vy * std::cos(yaw);
+    residual = obs.residual;
+    estimate.wheels(vx, vy, residual);
+    float dt = (now - batch_ms_) * 0.001f;
+    if(dt > 0 && dt <= kMaxDt){
+        acc_x_ += 0.4f * ((vx - chassis_actual_twist_.vx) / dt - acc_x_);
+        acc_y_ += 0.4f * ((vy - chassis_actual_twist_.vy) / dt - acc_y_);
+        cur_world_pose_.x += vx * dt;
+        cur_world_pose_.y += vy * dt;
+    }
+    chassis_actual_twist_ = {vx, vy, obs.omega * kRadToDeg};
+    batch_ms_ = now;
+    wheel_valid = true;
 }

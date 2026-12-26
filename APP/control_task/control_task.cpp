@@ -9,6 +9,7 @@
  * 
  */
 
+#include "motion.hpp"
 #include "control_task.h"
 #include "claw_control.hpp"
 #include "rm_pocket.hpp"
@@ -136,7 +137,7 @@ enum class GlobalState : uint8_t {
     FINISHED,               // 任务完成
     FAULT,                  // 异常
 };
-static constexpr bool kClawEnable = true;   // 调试用：false = 屏蔽上身动作，只测底盘路径
+static constexpr bool kClawEnable = false;  // 底盘调试：关闭自动夹爪动作，保留手动控制和步骤确认
 static GlobalState global_state = GlobalState::READY;
 static bool fine_tune_latch = false;   // 一段hermite路径跑完，进入摇杆微调
 static bool path_armed = false;        // 是否已经看到新路径的 done=false，防止吃上一条路径的旧 done
@@ -251,7 +252,7 @@ bool ClawActionStep(const Request &action, bool confirm = true) {
     using Status = ClawControl::ActionStatus;
     if (control_mode != ControlMode::AUTOMATIC || global_state == GlobalState::FAULT ||
         global_state == GlobalState::FINISHED) return false;
-        if (!kClawEnable) return confirm; //加这行屏蔽上身
+    if (!kClawEnable) return confirm;
 
     const auto status = claw_control.actionStatus();
     if (status == Status::Idle) {
@@ -609,18 +610,15 @@ void PurelyManualProcess(float dt){
         return;
     }
 
-    chassis_cmd_msg.x_tar = 
-    std::abs(static_cast<float>(rc_data_msg.joyLHori) - kChannelValueMid) < kJoyDeadBand ? 
-    0.0f :
-    math_utils::Map(static_cast<float>(rc_data_msg.joyLHori),
-        kChannelValueMin, kChannelValueMax,
-        -Max_Chassis_cmds.x_tar, Max_Chassis_cmds.x_tar);
-    chassis_cmd_msg.y_tar = 
-    std::abs(static_cast<float>(rc_data_msg.joyLVert) - kChannelValueMid) < kJoyDeadBand ? 
-    0.0f :
-    math_utils::Map(static_cast<float>(rc_data_msg.joyLVert),
-        kChannelValueMin, kChannelValueMax,
-        -Max_Chassis_cmds.y_tar, Max_Chassis_cmds.y_tar);
+    // 左杆分轴处理死区，微调时可以只沿 X 或 Y 移动。
+    const auto translation = [](float raw){
+        float delta = raw - kChannelValueMid;
+        return motion::stick(delta, delta > 0 ? kChannelValueMax - kChannelValueMid
+                                              : kChannelValueMid - kChannelValueMin,
+                             kJoyDeadBand);
+    };
+    chassis_cmd_msg.x_tar = Max_Chassis_cmds.x_tar * translation(rc_data_msg.joyLHori);
+    chassis_cmd_msg.y_tar = Max_Chassis_cmds.y_tar * translation(rc_data_msg.joyLVert);
 
     // 死区外从零连续起步，线性占比越大，小杆量转向越灵敏。
     constexpr float kYawLinearWeight = 0.4f;

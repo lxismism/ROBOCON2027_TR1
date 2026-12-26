@@ -55,7 +55,8 @@ public:
 
     bool buildTx(uint8_t data[8]) override{
 
-        if(isOffline()) return false;
+        // 底盘统一处理轮速反馈超时，SET_RPM 必须能发出停车指令。
+        if(command_id_ != CAN_PACKET_SET_RPM && isOffline()) return false;
 
         int32_t command = 0;
 
@@ -82,7 +83,7 @@ public:
     }
 
     void onRx(const uint8_t data[8], const uint8_t len) override {
-        (void)len;
+        if(len!=8 || status_id_!=CAN_PACKET_STATUS)return;
         /*data[0]~data[3]: ERPM 电转速*/
         int32_t ERPM = static_cast<int32_t>((data[0] << 24) |
                                             (data[1] << 16) |
@@ -98,7 +99,14 @@ public:
         /*data[6]~data[7]: 占空比*/
         int16_t raw_duty = static_cast<int16_t>(data[6] << 8 | data[7]);
         duty_cycle_ = raw_duty / 1000.0f;
+        sample_ms_ = HAL_GetTick();
+        sample_seq_ = sample_seq_ + 1U;
     }
+
+    uint32_t sampleMs() const{ return sample_ms_; }
+    uint32_t sampleSeq() const{ return sample_seq_; }
+    float motorCurrent() const{ return current_; }
+    float duty() const{ return duty_cycle_; }
 
     bool matchRx(const FDCAN_RxHeaderTypeDef &rx_header) const override{
         const bool frame_is_ext = (rx_header.IdType == FDCAN_EXTENDED_ID);
@@ -122,8 +130,8 @@ private:
     uint8_t status_id_;
 
     float num_of_pole_pairs_;
-    float current_;
-    float duty_cycle_;
+    float current_{}, duty_cycle_{};
+    volatile uint32_t sample_seq_{},sample_ms_{};
 
 
 };

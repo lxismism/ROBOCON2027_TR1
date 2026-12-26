@@ -23,6 +23,8 @@
 #include "bsp_dwt.h"
 
 #include "ramp_planner.hpp"
+#include "speed_plan.hpp"
+#include "motion_trace.hpp"
 #include "hermite_path.hpp"       
 #include "math_utils.hpp"
 #include <stddef.h>      
@@ -65,32 +67,55 @@ static constexpr float kYawMaxAccel = 2700.0f;
 
 /*------------------------------------------------以下为 路径跟踪 参数--------------------------------------------------------*/
 static HermitePath chassis_path{};
-static S_RampPlanner planner_path_speed{};
+static motion::Plan speed_plan;
+static uint32_t last_solve;
+static float planned_speed;
+
+// 故障按本段锁存，重新进入跟踪或切换路径时清除。
+enum PathFault : uint32_t { badGeometry = 1, radarStale = 2, wheelStale = 4, imuStale = 8, actuatorStale = 16 };
+
+static uint32_t path_fault;
+static uint32_t imu_rx_ms;
+static ChassisPathId active_path;
+// 交接时保留低速微调余量，夹爪联动段的规划终速单独设为零。
+// TR1_STUDIO_BEGIN:tracking_params
+static constexpr float kHandoffSpeed = 0.10f;
+static constexpr float kPathTrackKp = 2.2f;
+static constexpr float kPathTrackMaxOut = 2.5f;
+static constexpr float kPathTrackDeadBand = 0.01f;
+static constexpr float kPathLookahead = 0.46f;      // 最大前瞻距离 m，只用于取前馈方向
+static constexpr float kPathLookaheadTime = 0.23f;  // 前瞻时间 s
+static constexpr float kPathLatAccel = 1.9f;        // 等效侧向加速度 m/s^2，越小越保守
+static constexpr float kPathDoneSpeed = 0.2f;       // 到位速度阈值 m/s
+static constexpr float kPathDoneDist = 0.2f;        // 到位剩余弧长阈值 m
+// TR1_STUDIO_END:tracking_params
+
+static float terminalSpeed(ChassisPathId id, float handoff){
+    if(id == ChassisPathId::GROUND_AREA_1 || id == ChassisPathId::BALL){
+        return 0;
+    }
+    return 0.8f * handoff;
+}
+
+static float handoff_speed = kHandoffSpeed;
 
 // 路径跟踪专用的位置环，只用 P：
 // 速度大小由前馈给定；积分项面对恒定的横向偏差会一直累积（积分饱和），破坏匀速，所以 Ki = 0。
-static PID_t pid_x_track{.Kp = 2.2f, .Ki = 0.0f, .Kd = 0.0f,
-    .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
-static PID_t pid_y_track{.Kp = 2.2f, .Ki = 0.0f, .Kd = 0.0f,
-    .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
+static PID_t pid_x_track{.Kp = kPathTrackKp, .Ki = 0.0f, .Kd = 0.0f,
+    .IntegralLimit = 0.0f, .Maxout = kPathTrackMaxOut, .DeadBand = kPathTrackDeadBand, .Improve = Derivative_On_Measurement};
+static PID_t pid_y_track{.Kp = kPathTrackKp, .Ki = 0.0f, .Kd = 0.0f,
+    .IntegralLimit = 0.0f, .Maxout = kPathTrackMaxOut, .DeadBand = kPathTrackDeadBand, .Improve = Derivative_On_Measurement};
 
-static constexpr float kPathSpeed     = 2.0f;   // 巡航速度 m
-static constexpr float kPathLookahead = 0.46f;   // 前瞻距离 m，只用于取前馈方向
-static constexpr float kPathAccel     = 7.0f;   // 速度斜坡的加速度 m/s^2
-static constexpr float kPathJerk      = 60.0f;   // 速度斜坡的jerk m/s^3
-static constexpr float kPathBrakeDist = 1.8f;   // 距终点这么远开始线性降速 m
-static constexpr float kPathLatAccel  = 1.9f;   // 等效侧向加速度 m/s^2，越小越保守
-static constexpr float kPathAngleSpan = 0.8f;   // 转弯减速前瞻距离 m
-static constexpr float kPathAngleDead = 3.0f;    // 转向角死区，度；小于它视为直线
-static constexpr float kPathDoneSpeed = 0.2f;   // 到位速度阈值 m/s
-static constexpr float kPathDoneDist  = 0.2f;   // 到位剩余弧长阈值 m
+static constexpr float kPathSpeed = motion::kMaxChassisSpeed;   // 巡航速度 m/s
 
 // 下坡路径（前 3.2m 下坡：去大地块区/拿球区）专用速度曲线
+// TR1_STUDIO_BEGIN:slope_params
 static constexpr float kSlopeEntrySpeed   = 1.0f;        // 坡前 0~1m 的巡航速度 m/s
 static constexpr float kSlopeAccelStartS  = 1.0f;        // 下坡 1m 后开始线性加速 m
 static constexpr float kSlopeAccelEndS    = 3.2f;        // 下坡 3.2m 处结束加速 m
 static constexpr float kSlopePeakSpeed    = 2.2f;        // 坡末（3.2m）目标速度 m/s
 static constexpr float kSlopeDecelEndS    = 3.7f;        // 加速后线性回落到出口速度的结束弧长 m
+// TR1_STUDIO_END:slope_params
 static constexpr float kSlopeExitSpeed    = kPathSpeed;  // 坡后/出口速度，与常规巡航一致 m/s
 
 // yaw 旋转时机
@@ -107,18 +132,20 @@ enum class YawTurnDir : uint8_t {
     CCW,        // 逆时针
 };
 
-static constexpr float kYawEndMargin = 0.05f;   // END 模式转完时距终点的距离 m
+// TR1_STUDIO_BEGIN:yaw_params
+static constexpr float kYawEndMargin    = 0.05f;    // END 模式转完时距终点的距离 m
 static constexpr float kYawMetersPer90  = 0.9f;     // 每 90° 摊多少米，唯一的核心旋钮
-static constexpr float kYawMinPathSpeed = 0.25f;    // 窗口内最小平移速度，防死锁
 static constexpr float kYawOmegaLimit   = 180.0f;   // 输出角速度限幅 deg/s
+static constexpr float kPathYawAccel    = 720.0f;   // 自动路径车身角加速度上限 deg/s²，待带载标定
 static constexpr float kYawDoneDeg      = 7.0f;     // 到位判定：yaw 误差阈值
 static constexpr float kYawDoneOmega    = 10.0f;    // 到位判定：角速度阈值 deg/s
 
 // 路径跟踪 yaw 控制（IMU 角度帧差分测 ω + IMU yaw 连续积分）
 static constexpr float kYawKp           = 2.2f;     // 角度外环 P, 1/s
 static constexpr float kYawKdRate       = 0.55f;    // 实测角速度内环阻尼
-static constexpr float kYawPhaseLeadS   = 0.12f;    // 参考/前馈相位超前, s
+static constexpr float kYawPhaseLeadS   = 0.12f;    // 角度参考相位超前, s
 static constexpr uint16_t kYawImuStaleMs = 60U;     // IMU超过这么久没新帧则角速度失效
+// TR1_STUDIO_END:yaw_params
 
 // 本次路径的 yaw 配置，rebuildPath() 里从 PathPreset 取出来
 static YawTurnPhase path_yaw_phase = YawTurnPhase::NONE;
@@ -132,6 +159,7 @@ static float yaw_delta_deg      = 0.0f;     // 带符号的转角
 
 // yaw 估计状态（连续角，1kHz积分 IMU 角速度）
 static float yaw_fused_cont     = 0.0f;
+static float last_path_omega = 0.0f; // 上一拍自动路径角速度指令，deg/s
 static float yaw_rate_meas      = 0.0f;
 static bool  yaw_rate_valid     = false;
 static uint32_t yaw_imu_seq_last = 0U;
@@ -140,8 +168,9 @@ static uint32_t yaw_ctrl_dwt_cnt = 0U;
 
 // 调试观测（路径跟踪 yaw 控制内部量，供 DAPLink 采样脚本读取；不参与控制）
 static volatile struct {
-    float s_yaw;            // 采样yaw参考/前馈用的弧长(含相位超前)
+    float s_yaw;            // 角度参考弧长(含相位超前)
     float v_ref;            // 速度规划输出 m/s
+    float v_path;           // 纠偏限幅后的正向切向速度 m/s
     float yaw_ref_deg;      // 当前连续yaw参考
     float yaw_err_deg;      // yaw_ref - yaw_fused_cont
     float yaw_ff_dps;       // 前馈角速度 deg/s
@@ -263,6 +292,7 @@ static constexpr float kChassisPathCoef[HermitePath::kMaxSegNum][8] = {
 /*------------------------------ 以上为 红场路径表 ------------------------------*/
 
 /*------------------------------ 以下为 蓝场路径表 ------------------------------*/  
+// TR1_STUDIO_BEGIN:blue_paths
 //启动区去天空块区
 static constexpr HermitePath::Point kPathMoveToSkyAreaPoints[] = {
     {0.0f, 0.0f},
@@ -381,27 +411,33 @@ static constexpr HermitePath::Direction kPathMoveToChangeArea4Dirs[] = {
     {-1.208f, 0.0f},
     {-1.716f, 0.0f},
 };
+// TR1_STUDIO_END:blue_paths
 /*------------------------------ 以上为 蓝场路径表 ------------------------------*/
 
-struct PathPreset{
-    const HermitePath::Point     *points;
+struct PathPreset {
+    const HermitePath::Point *points;
     const HermitePath::Direction *dirs;
     uint8_t point_num;
     YawTurnPhase yaw_phase;
     float yaw_target_deg;
     YawTurnDir yaw_dir;
+    // 按总长比例指定转向区间，终点为负时沿用 START / END。
+    float begin_fraction = 0, end_fraction = -1;
+    float handoff = kHandoffSpeed;
 };
 
-template<typename P, typename D, size_t N>
+template <typename P, typename D, size_t N>
 constexpr PathPreset makePreset(const P (&points)[N], const D (&dirs)[N],
-                                YawTurnPhase yaw_phase = YawTurnPhase::NONE,
-                                float yaw_target_deg = 0.0f,
-                                YawTurnDir yaw_dir = YawTurnDir::AUTO){
-    static_assert(N >= 2U && N <= (static_cast<size_t>(HermitePath::kMaxSegNum) + 1U),
-        "每条路径的点数必须在 2~8");
-    return PathPreset{points, dirs, static_cast<uint8_t>(N), yaw_phase, yaw_target_deg, yaw_dir};
+                                YawTurnPhase yaw_phase = YawTurnPhase::NONE, float yaw_target_deg = 0.0f,
+                                YawTurnDir yaw_dir = YawTurnDir::AUTO, float begin_fraction = 0,
+                                float end_fraction = -1, float handoff = kHandoffSpeed){
+    static_assert(N >= 2U && N <= (static_cast<size_t>(HermitePath::kMaxSegNum) + 1U), "每条路径的点数必须在 2~8");
+    return PathPreset{points,         dirs,           static_cast<uint8_t>(N),
+                      yaw_phase,      yaw_target_deg, yaw_dir,
+                      begin_fraction, end_fraction,   handoff};
 }
 
+// TR1_STUDIO_BEGIN:path_presets
 static constexpr PathPreset kPathPresets[] = {
     // 末尾三个参数：{转的时机, 绝对目标 yaw, 旋转方向}；不写就是 NONE、0、AUTO
     makePreset(kPathMoveToSkyAreaPoints,     kPathMoveToSkyAreaDirs),                                       // 0 SKY_AREA
@@ -413,12 +449,26 @@ static constexpr PathPreset kPathPresets[] = {
     makePreset(kPathMoveToBallPoints,        kPathMoveToBallDirs,        YawTurnPhase::END,     180.0f,YawTurnDir::CCW),      // 6 BALL
     makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, -90.0f,YawTurnDir::CCW),      // 7 CHANGE_AREA_4
 };
+// TR1_STUDIO_END:path_presets
 
 static constexpr uint8_t kPathPresetNum =
     static_cast<uint8_t>(sizeof(kPathPresets) / sizeof(kPathPresets[0]));
 
 static_assert(kPathPresetNum == static_cast<uint8_t>(ChassisPathId::PATH_NUM),
     "kPathPresets 的条目数必须和 ChassisPathId 一致");
+
+static_assert([] {
+    for(const auto &p : kPathPresets){
+        if(p.handoff <= 0 || p.handoff > kHandoffSpeed){
+            return false;
+        }
+        if(p.end_fraction >= 0 &&
+           (p.begin_fraction < 0 || p.end_fraction > 1 || p.begin_fraction >= p.end_fraction)){
+            return false;
+        }
+    }
+    return true;
+}());
 
 enum class ChassisPathMode : uint8_t {
     FIXED = 0,          // 跑写死系数的路径
@@ -440,66 +490,133 @@ void ChassisForPathTracking();
 void rebuildPath(uint8_t path_id);
 void rebuildYawWindow(void);
 
+extern "C" {
+__attribute__((section(".motion_trace"), used)) motion::Trace motionTrace[motion::kTraceSize];
+volatile uint32_t motionCount{}, motionFreeze{}, motionWorstCycles{};
+}
+
+static void captureMotion(){
+    static uint32_t previous{};
+    uint32_t now = HAL_GetTick();
+    if(motionFreeze || now - previous < 5){
+        return;
+    }
+    previous = now;
+    auto &ch = SteerChassis_solver;
+    auto &est = ch.estimate;
+    auto fk = ch.getChassisTwist();
+    const bool tracking = chassis_cmd_msg.cmd_type == ControlMode::PATH_TRACKING;
+    uint32_t flags = uint32_t(chassis_cmd_msg.cmd_type) | (uint32_t(chassis_cmd_msg.path_id) << 8) |
+                     (uint32_t(tracking && chassis_path_state_msg.done) << 16) |
+                     (uint32_t(tracking && path_fault) << 17) | (uint32_t(est.healthy(now)) << 18) |
+                     (uint32_t(ch.wheel_valid) << 19) | (uint32_t(tracking && speed_plan.fallback) << 20) |
+                     ((tracking ? path_fault : 0U) << 21);
+    // 先填数据，最后发布序号，避免导出时把写到一半的行当成有效记录。
+    auto &row = motionTrace[motionCount % motion::kTraceSize];
+    row = {0,
+           now,
+           vision_pose_msg.timestamp_ms,
+           flags,
+           vision_pose_msg.x,
+           vision_pose_msg.y,
+           tracking ? path_progress : 0.0f,
+           tracking ? planned_speed : 0.0f,
+           fk.vx,
+           fk.vy,
+           est.east.v,
+           est.north.v,
+           est.east.vv,
+           est.north.vv,
+           est.nis,
+           est.radar_nis,
+           est.inflation,
+           tracking ? speed_plan.margin : 0.0f,
+           {}};
+    for(unsigned i = 0; i < 4; i++){
+        auto *drive = chassis_drivemotors[i];
+        row.wheels[i] = {ch.wheel_ms[i],     ch.target(i).dir_deg,   ch.wheel(i).dir_deg, drive->getRefDegSpeed(),
+                         ch.feedback(i).dps, ch.feedback(i).current, ch.feedback(i).duty};
+    }
+    __DMB();
+    row.sequence = motionCount + 1;
+    motionCount = row.sequence;
+}
+
 void chassisTask(void *argument){
-    
+
     TickType_t current = xTaskGetTickCount();
 
     planner_x.init(kXMaxAccel);
     planner_y.init(kYMaxAccel);
     planner_yaw.init(kYawMaxAccel);
 
-
-    planner_path_speed.init(kPathJerk); 
-
     vTaskDelayUntil(&current, 500);
-    for(;;)
-    {
-        (void)imu_data_sub.TryGet(&imu_data_msg);
-        (void)vision_pose_sub.TryGet(&vision_pose_msg);
+    for(;;){
+        const uint32_t begin_cycles = DWT->CYCCNT;
+        if(imu_data_sub.TryGet(&imu_data_msg)){
+            imu_rx_ms = HAL_GetTick();
+        }
+        pub_vision_pose frame{};
+        bool received = vision_pose_sub.TryGet(&frame);
+        if(received && std::isfinite(frame.x) && std::isfinite(frame.y)){
+            vision_pose_msg = frame;
+        } else {
+            received = false;
+        }
 
         if(!SteerChassis_solver.HasHoming()){
             SteerChassis_solver.homing();
-        } else{
+        } else {
             SteerChassis_solver.updateChassisState(imu_data_msg);
-            // vision_pose_msg.x = SteerChassis_solver.getChassisPose().x;
-            // vision_pose_msg.y = SteerChassis_solver.getChassisPose().y;
-            // vision_pose_msg.yaw_deg = SteerChassis_solver.getChassisPose().yaw_deg;
-            // chassis_FK_pose_pub.Publish(vision_pose_msg);
-
-            (void) chassis_cmd_sub.TryGet(&chassis_cmd_msg);
-            // 进入跟踪的瞬间，重置进度和控制器状态-------------------------
-            if(chassis_cmd_msg.cmd_type != last_cmd_type){
+            auto &est = SteerChassis_solver.estimate;
+            if(received){
+                auto fk = SteerChassis_solver.getChassisTwist();
+                est.radar(HAL_GetTick(), frame.timestamp_ms, frame.x, frame.y, fk.vx, fk.vy);
+            }
+            (void)chassis_cmd_sub.TryGet(&chassis_cmd_msg);
+            // 切换路径或重新进入跟踪时，清除上一段的进度、故障和控制器状态。
+            if(chassis_cmd_msg.cmd_type != last_cmd_type ||
+               (chassis_cmd_msg.cmd_type == ControlMode::PATH_TRACKING && active_path != chassis_cmd_msg.path_id)){
                 if(chassis_cmd_msg.cmd_type == ControlMode::PATH_TRACKING){
                     path_progress = 0.0f;
                     PID_Reset(&pid_x_track);
                     PID_Reset(&pid_y_track);
                     PID_Reset(&pid_deg_pos);
-                    planner_path_speed.reset();
-                    rebuildPath(static_cast<uint8_t>(chassis_cmd_msg.path_id));
+                    active_path = chassis_cmd_msg.path_id;
+                    auto id = static_cast<uint8_t>(active_path);
+                    handoff_speed = id < kPathPresetNum ? kPathPresets[id].handoff : kHandoffSpeed;
+                    planned_speed = 0;
+                    last_solve = HAL_GetTick() - 20;
+                    path_fault = 0;
+                    rebuildPath(static_cast<uint8_t>(active_path));
                     rebuildYawWindow();
+                    auto start = chassis_path.sample(0);
+                    speed_plan.start(chassis_path.getTotalLength(), est.east.v * start.tx + est.north.v * start.ty,
+                                     terminalSpeed(active_path, handoff_speed));
                 }
                 last_cmd_type = chassis_cmd_msg.cmd_type;
             }
-            //------------------------------------
-            switch (chassis_cmd_msg.cmd_type) {
-
-                case ControlMode::AUTOMATIC     :{
+            switch(chassis_cmd_msg.cmd_type){
+                case ControlMode::AUTOMATIC: {
                     ChassisForAuto();
                 } break;
-                case ControlMode::PURELY_MANUAL :{
+                case ControlMode::PURELY_MANUAL: {
                     ChassisForManual();
                 } break;
-                case ControlMode::PATH_READY    :{
+                case ControlMode::PATH_READY: {
                     ChassisForPathReady();
                 } break;
-                case ControlMode::PATH_TRACKING :{
+                case ControlMode::PATH_TRACKING: {
                     ChassisForPathTracking();
                 } break;
-
             }
-
         }
 
+        captureMotion();
+        const uint32_t elapsed = DWT->CYCCNT - begin_cycles;
+        if(elapsed > motionWorstCycles){
+            motionWorstCycles = elapsed;
+        }
         vTaskDelayUntil(&current, 1);
     }
 }
@@ -553,75 +670,8 @@ void ChassisForPathReady(){
     SteerChassis_solver.stop();
 }
 
-// 路径在 [s0, s0+len] 内的转向角（弧度）
-static float pathTurnAngle(float s0, float len){
-    const float total = chassis_path.getTotalLength();
-    float s1 = s0 + len;
-    if(s1 > total) s1 = total;
-
-    const HermitePath::PathTarget a = chassis_path.sample(s0);
-    const HermitePath::PathTarget b = chassis_path.sample(s1);
-
-    const float ang0 = std::atan2(a.ty, a.tx);
-    const float ang1 = std::atan2(b.ty, b.tx);
-
-    return std::fabs(math_utils::WrapAngle(ang1 - ang0, -kPI, kPI));
-}
-
-// 前方转向角 → 速度上限
-static float cornerSpeedLimitByAngle(float s0){
-    static constexpr float kNoLimit = 1.0e6f;
-    static constexpr uint8_t kSpanNum = 3U;
-
-    const float sub_len = kPathAngleSpan / static_cast<float>(kSpanNum);
-    const float dead = kPathAngleDead * kDegToRad;
-
-    float limit = kNoLimit;
-
-    for(uint8_t i = 0U; i < kSpanNum; ++i){
-        const float a = s0 + sub_len * static_cast<float>(i);
-        const float dpsi = pathTurnAngle(a, sub_len);
-
-        if(dpsi < dead) continue;
-
-        const float v = std::sqrt(kPathLatAccel * sub_len / dpsi);   // = sqrt(a_lat / κ_avg)
-        if(v < limit) limit = v;
-    }
-
-    return limit;
-}
-// 窗口内 yaw 对弧长的斜率（rad/m），带符号；窗口外为 0
-static float yawSlope(float s_proj){
-    if(yaw_window_len <= 1e-6f ||
-       s_proj <= yaw_window_start_s ||
-       s_proj >= yaw_window_start_s + yaw_window_len){
-        return 0.0f;
-    }
-
-    const float u = (s_proj - yaw_window_start_s) / yaw_window_len;
-    return 30.0f * u * u * (1.0f - u) * (1.0f - u) *
-           yaw_delta_deg * kDegToRad / yaw_window_len;
-}
-
-
-// 旋转窗口内的平移速度上限：按最坏轮半径反解，保证轮速不超限
-static float yawWindowSpeedLimit(float s_proj){
-    static constexpr float kNoLimit        = 1.0e6f;
-    static constexpr float kWheelSpeedMax  = 2.25f;   // 2.5 留 10% 余量
-    static constexpr float kWheelRadiusMax = 0.334f;  // 四轮里离旋转原点最远的半径 m
-
-    if(yaw_window_len <= 1e-6f ||
-       s_proj <= yaw_window_start_s ||
-       s_proj >= yaw_window_start_s + yaw_window_len){
-        return kNoLimit;
-    }
-
-    const float slope = std::fabs(yawSlope(s_proj));
-    if(slope <= 1e-6f){
-        return kNoLimit;
-    }
-
-    return kWheelSpeedMax / (1.0f + slope * kWheelRadiusMax);
+static motion::YawWindow yawWindow(){
+    return {yaw_window_start_s, yaw_window_len, yaw_from_deg, yaw_delta_deg};
 }
 
 // 是否是从交换区出发、前 3.2m 为下坡的路径
@@ -651,6 +701,7 @@ static float slopePathSpeedTarget(float s_proj){
 
 // 路径开始时重置 yaw 估计：以当前 IMU yaw 作为连续角起点
 static void resetYawEstimator(void){
+    last_path_omega = 0;
     yaw_fused_cont = imu_data_msg.yaw_deg;
     yaw_rate_meas = 0.0f;
     yaw_rate_valid = false;
@@ -662,7 +713,7 @@ static void resetYawEstimator(void){
 // 1kHz 更新：
 // - 用 IMU 角度帧差分得到的角速度(约200Hz更新)积分预测 yaw；
 // - IMU 超过 kYawImuStaleMs 没有新帧则角速度失效，不使用其做阻尼。
-static void updateYawEstimator(void){
+static float updateYawEstimator(void){
     float dt = DWT_GetDeltaT(&yaw_ctrl_dwt_cnt);
     if(!(dt > 0.0003f && dt < 0.02f)){
         dt = 0.001f;
@@ -685,114 +736,142 @@ static void updateYawEstimator(void){
     }
 
     yaw_fused_cont += yaw_rate_meas * dt;
+    return dt;
+}
+
+// 在采样点前后各取 6 cm，用两条切线的夹角估算曲率，按侧向加速度限制弯速。
+static motion::Geometry geometryAt(float s){
+    auto point = chassis_path.sample(s);
+    float start_s = std::max(0.0f, s - 0.06f);
+    float end_s = std::min(chassis_path.getTotalLength(), s + 0.06f);
+    auto start = chassis_path.sample(start_s), end = chassis_path.sample(end_s);
+    float turn = std::abs(std::atan2(start.tx * end.ty - start.ty * end.tx,
+                                     start.tx * end.tx + start.ty * end.ty));
+
+    float speed_limit = isSlopeStartPath(static_cast<uint8_t>(active_path)) ? slopePathSpeedTarget(s) : kPathSpeed;
+    if(turn > 0.0001f){
+        speed_limit = std::min(speed_limit, std::sqrt(kPathLatAccel * (end_s - start_s) / turn));
+    }
+    const auto yaw = yawWindow();
+    return {point.tx, point.ty, yaw.angle(s) * kDegToRad, yaw.slope(s), speed_limit};
+}
+
+static motion::Geometry planGeometry(float s){
+    auto g = geometryAt(s);
+    yawWindow().constrain(g, s, speed_plan.ds, kYawOmegaLimit * kDegToRad, kPathYawAccel * kDegToRad);
+    return g;
 }
 
 void ChassisForPathTracking(){
-    if(chassis_cmd_msg.cmd_type != ControlMode::PATH_TRACKING) return;
-
-    if(!chassis_path.isValid()){
-        SteerChassis_solver.stop();
+    if(chassis_cmd_msg.cmd_type != ControlMode::PATH_TRACKING){
         return;
     }
 
-    updateYawEstimator();
-
-    const float pose_x = vision_pose_msg.x;
-    const float pose_y = vision_pose_msg.y;
+    auto &est = SteerChassis_solver.estimate;
+    const uint32_t now = HAL_GetTick();
+    const float dt = updateYawEstimator();
+    if(!chassis_path.isValid()){
+        path_fault |= badGeometry;
+    }
+    if(!est.healthy(now)){
+        path_fault |= radarStale;
+    }
+    if(!SteerChassis_solver.wheel_valid){
+        path_fault |= wheelStale;
+    }
+    if(!yaw_rate_valid || now - imu_rx_ms > kYawImuStaleMs){
+        path_fault |= imuStale;
+    }
+    if(!SteerChassis_solver.drive_feedback_valid) path_fault |= actuatorStale;
+    for(unsigned i = 0; i < 4; i++){
+        if(chassis_dirmotors[i]->isOffline()){
+            path_fault |= actuatorStale;
+        }
+    }
+    if(path_fault){
+        if(chassis_path_state_msg.done){
+            chassis_path_state_msg.done = false;
+            chassis_path_state_pub.Publish(chassis_path_state_msg);
+        }
+        SteerChassis_solver.stop();
+        return;
+    }
+    // 每拍最多建 8 个速度节点。整张表完成前保持当前舵角，驱动置零。
+    if(!speed_plan.ready && !speed_plan.extend(planGeometry, 8)){
+        SteerChassis_solver.stop();
+        return;
+    }
+    const float pose_x = est.east.p, pose_y = est.north.p;
     const float total_s = chassis_path.getTotalLength();
 
     // 当前位姿在路径上的投影；进度只进不退
     float s_proj = chassis_path.project(pose_x, pose_y);
-    if(s_proj < path_progress) s_proj = path_progress;
+    if(s_proj < path_progress){
+        s_proj = path_progress;
+    }
     path_progress = s_proj;
 
     // 到位判断：实际平移速度够低、离终点够近、yaw 到位且不再转
-    const ChassisTwist actual_twist = SteerChassis_solver.getChassisTwist();
-    const float actual_speed = std::sqrt(actual_twist.vx * actual_twist.vx +
-                                         actual_twist.vy * actual_twist.vy);
-    const float yaw_done_err = std::fabs(math_utils::WrapAngle(
-        (yaw_from_deg + yaw_delta_deg) - yaw_fused_cont, -180.0f, 180.0f));
+    const float actual_speed = std::sqrt(est.east.v * est.east.v + est.north.v * est.north.v);
+    const float yaw_done_err =
+        std::fabs(math_utils::WrapAngle((yaw_from_deg + yaw_delta_deg) - yaw_fused_cont, -180.0f, 180.0f));
     const bool yaw_done = (path_yaw_phase == YawTurnPhase::NONE) ||
-                          ((yaw_done_err < kYawDoneDeg) &&
-                           (std::fabs(yaw_rate_meas) < kYawDoneOmega));
-    const bool done = (actual_speed < kPathDoneSpeed) &&
-                      ((total_s - s_proj) < kPathDoneDist) &&
-                      yaw_done;
+                          ((yaw_done_err < kYawDoneDeg) && (std::fabs(yaw_rate_meas) < kYawDoneOmega));
+    const bool done = (actual_speed < std::min(kPathDoneSpeed, handoff_speed)) &&
+                      ((total_s - s_proj) < kPathDoneDist) && yaw_done;
     if(done != chassis_path_state_msg.done){
         chassis_path_state_msg.done = done;
         chassis_path_state_pub.Publish(chassis_path_state_msg);
     }
 
-    // 剩余路程 → 收尾降速
-    const bool slope_path = isSlopeStartPath(static_cast<uint8_t>(chassis_cmd_msg.path_id));
-    const float base_speed = slope_path ? kSlopeExitSpeed : kPathSpeed;
-
-    float speed_scale = (total_s - s_proj) / kPathBrakeDist;
-    math_utils::Clamp(speed_scale, 0.0f, 1.0f);
-    const float v_end_tar = base_speed * speed_scale;
-    const float v_corner = cornerSpeedLimitByAngle(s_proj);              // 过弯限速
-    const float v_yaw = yawWindowSpeedLimit(s_proj);                     // 旋转窗口限速
-
-    // 下坡路径按坡段速度曲线，其余路径保持匀速；再统一被终点/过弯/旋转窗口限速约束
-    const float v_des = slope_path ? slopePathSpeedTarget(s_proj) : kPathSpeed;
-
-    float v_tar = (v_des < v_end_tar) ? v_des : v_end_tar;
-    if(v_corner < v_tar){
-        v_tar = v_corner;
+    const auto local = chassis_path.sample(s_proj);
+    const float along = local.tx * est.east.v + local.ty * est.north.v;
+    const float sigma = std::sqrt(local.tx * local.tx * est.east.vv + local.ty * local.ty * est.north.vv);
+    // MPC 每 20 ms 更新，纠偏后的沿轨限幅每个底盘周期都执行。
+    if(now - last_solve >= 20){
+        planned_speed = speed_plan.control(s_proj, along, std::min(0.15f, sigma));
+        last_solve = now;
     }
-    if(v_yaw < v_tar){
-        v_tar = v_yaw;
-    }
-
-    // 窗口内保底：车必须还能前进，否则 s 不涨，yaw 永远转不完
-    if(s_proj > yaw_window_start_s &&
-       s_proj < yaw_window_start_s + yaw_window_len &&
-       v_tar < kYawMinPathSpeed){
-        v_tar = kYawMinPathSpeed;
-    }
-
-    const float v_ref = planner_path_speed.computeOutput(v_tar, kPathAccel);
-
+    const float v_ref = done ? 0.0f : planned_speed;
+    const float limit = std::min(v_ref, speed_plan.forwardLimit(s_proj, along, std::min(0.15f, sigma)));
     // 前馈方向取前方 L 处的切线，拐角可以提前打方向
-    float s_look = s_proj + kPathLookahead;
-    if(s_look > total_s) s_look = total_s;
+    float s_look = s_proj + std::min(kPathLookahead, limit * kPathLookaheadTime);
+    if(s_look > total_s){
+        s_look = total_s;
+    }
     const HermitePath::PathTarget look = chassis_path.sample(s_look);
 
     // 位置环参考用投影点本身，只修正横向偏差
-    const HermitePath::PathTarget ref = chassis_path.sample(s_proj);
+    const auto &ref = local;
 
     ChassisTwist twist{};
-    twist.vx = PID_Calculate(&pid_x_track, pose_x, ref.x, v_ref * look.tx);
-    twist.vy = PID_Calculate(&pid_y_track, pose_y, ref.y, v_ref * look.ty);
+    twist.vx = PID_Calculate(&pid_x_track, pose_x, ref.x, limit * look.tx);
+    twist.vy = PID_Calculate(&pid_y_track, pose_y, ref.y, limit * look.ty);
 
-    // 参考 yaw 与前馈按“提前 tau_lead”采样，补偿执行机构角速度响应滞后
-    float s_yaw = s_proj + v_ref * kYawPhaseLeadS;
-    math_utils::Clamp(s_yaw, 0.0f, total_s);
-
-    float yaw_ref_base = yaw_from_deg;                   // 默认：窗口之前 = 起点角
-    if(yaw_window_len > 1e-6f){
-        const float s_end = yaw_window_start_s + yaw_window_len;
-
-        if(s_yaw >= s_end){
-            yaw_ref_base = yaw_from_deg + yaw_delta_deg; // 窗口之后 = 终点角
-        } else if(s_yaw > yaw_window_start_s){
-            const float u = (s_yaw - yaw_window_start_s) / yaw_window_len;
-            const float w = u * u * u * (u * (u * 6.0f - 15.0f) + 10.0f);   // 五次 smootherstep
-            yaw_ref_base = yaw_from_deg + yaw_delta_deg * w;
-        }
+    if(done){
+        twist.vx = twist.vy = 0;
     }
+    const float v_path = motion::limitTranslation(twist.vx, twist.vy, local.tx, local.ty, limit);
+
+    // 前馈与平移共用当前弧长和可执行的切向速度。只有角度参考预瞄，窗口入口连续。
+    const auto yaw = yawWindow();
+    const float lead = std::min(v_path * kYawPhaseLeadS, std::max(0.0f, s_proj - yaw_window_start_s));
+    float s_yaw = std::min(total_s, s_proj + lead);
+    if(s_proj >= yaw_window_start_s && total_s - s_proj < 0.04f && actual_speed < kHandoffSpeed){
+        s_yaw = total_s;
+    }
+    const float yaw_ref_base = yaw.angle(s_yaw);
 
     float yaw_ref;
     if(path_yaw_dir == YawTurnDir::AUTO){
         // 自动方向：取离当前连续yaw最近的等价目标
-        yaw_ref = yaw_fused_cont + math_utils::WrapAngle(
-            yaw_ref_base - yaw_fused_cont, -180.0f, 180.0f);
+        yaw_ref = yaw_fused_cont + math_utils::WrapAngle(yaw_ref_base - yaw_fused_cont, -180.0f, 180.0f);
     } else {
-        yaw_ref = yaw_ref_base;                         // 指定方向的大角度旋转保持连续差
+        yaw_ref = yaw_ref_base; // 指定方向的大角度旋转保持连续差
     }
 
     const float yaw_ctrl_err = yaw_ref - yaw_fused_cont;
-    const float yaw_ff = yawSlope(s_yaw) * v_ref * kRadToDeg;
+    const float yaw_ff = yaw.slope(s_proj) * v_path * kRadToDeg;
     float omega_des = yaw_ff + kYawKp * yaw_ctrl_err;
     math_utils::Clamp(omega_des, -kYawOmegaLimit, kYawOmegaLimit);
 
@@ -801,11 +880,16 @@ void ChassisForPathTracking(){
     if(yaw_rate_valid){
         omega_cmd = omega_des + kYawKdRate * (omega_des - yaw_rate_meas);
     }
-    math_utils::Clamp(omega_cmd, -kYawOmegaLimit, kYawOmegaLimit);
+    if(s_yaw < total_s){
+        omega_cmd = yaw.limitCorrection(s_proj, v_path, yaw_ff, omega_cmd);
+    }
+    omega_cmd = done ? 0 : motion::limitYawRate(omega_cmd, last_path_omega, dt, kYawOmegaLimit, kPathYawAccel);
+    last_path_omega = omega_cmd;
     twist.deg_omega = omega_cmd;
 
     dbg_yaw_ctrl.s_yaw = s_yaw;
     dbg_yaw_ctrl.v_ref = v_ref;
+    dbg_yaw_ctrl.v_path = v_path;
     dbg_yaw_ctrl.yaw_ref_deg = yaw_ref;
     dbg_yaw_ctrl.yaw_err_deg = yaw_ctrl_err;
     dbg_yaw_ctrl.yaw_ff_dps = yaw_ff;
@@ -850,8 +934,8 @@ void rebuildPath(uint8_t path_id){
     }
 
     // 起点用当前位姿覆盖，起点切线为：起点指向下一个点的向量（不归一化）
-    points[0].x = vision_pose_msg.x;
-    points[0].y = vision_pose_msg.y;
+    points[0].x = SteerChassis_solver.estimate.east.p;
+    points[0].y = SteerChassis_solver.estimate.north.p;
     dirs[0].x = points[1].x - points[0].x;
     dirs[0].y = points[1].y - points[0].y;
 
@@ -862,9 +946,9 @@ void rebuildPath(uint8_t path_id){
 // 计算本次路径的 yaw 旋转窗口：何时转、转多少，都在这里定
 void rebuildYawWindow(void){
     yaw_window_start_s = 0.0f;
-    yaw_window_len     = 0.0f;
-    yaw_from_deg       = imu_data_msg.yaw_deg;
-    yaw_delta_deg      = 0.0f;
+    yaw_window_len = 0.0f;
+    yaw_from_deg = imu_data_msg.yaw_deg;
+    yaw_delta_deg = 0.0f;
     resetYawEstimator();
 
     if(path_yaw_phase == YawTurnPhase::NONE || !chassis_path.isValid()){
@@ -873,27 +957,42 @@ void rebuildYawWindow(void){
 
     const float short_delta = math_utils::WrapAngle(path_yaw_target_deg - yaw_from_deg, -180.0f, 180.0f);
     if(std::fabs(short_delta) < 1.0f){
-        return;     // 已经在目标上，不因指定方向而强行转一圈
+        return; // 已经在目标上，不因指定方向而强行转一圈
     }
 
     yaw_delta_deg = short_delta;
     if(path_yaw_dir == YawTurnDir::CCW){
-        if(yaw_delta_deg < 0.0f) yaw_delta_deg += 360.0f;
+        if(yaw_delta_deg < 0.0f){
+            yaw_delta_deg += 360.0f;
+        }
     } else if(path_yaw_dir == YawTurnDir::CW){
-        if(yaw_delta_deg > 0.0f) yaw_delta_deg -= 360.0f;
+        if(yaw_delta_deg > 0.0f){
+            yaw_delta_deg -= 360.0f;
+        }
     }
 
     const float total_s = chassis_path.getTotalLength();
+    auto id = static_cast<uint8_t>(active_path);
+    if(id < kPathPresetNum && kPathPresets[id].end_fraction >= 0){
+        const auto &preset = kPathPresets[id];
+        yaw_window_start_s = total_s * preset.begin_fraction;
+        yaw_window_len = total_s * (preset.end_fraction - preset.begin_fraction);
+        return;
+    }
     float len = kYawMetersPer90 * std::fabs(yaw_delta_deg) / 90.0f;
-    if(len > total_s) len = total_s;
+    if(len > total_s){
+        len = total_s;
+    }
 
     if(path_yaw_phase == YawTurnPhase::START){
         yaw_window_start_s = 0.0f;
-        yaw_window_len     = len;
+        yaw_window_len = len;
     } else {
         float end_s = total_s - kYawEndMargin;
-        if(end_s < 0.0f) end_s = 0.0f;
+        if(end_s < 0.0f){
+            end_s = 0.0f;
+        }
         yaw_window_start_s = (end_s > len) ? (end_s - len) : 0.0f;
-        yaw_window_len     = end_s - yaw_window_start_s;
+        yaw_window_len = end_s - yaw_window_start_s;
     }
 }

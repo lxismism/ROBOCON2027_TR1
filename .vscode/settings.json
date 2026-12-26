@@ -6,6 +6,10 @@
     "cmake.preferredGenerators": [
         "Ninja"
     ],
+    "clangd.arguments": [
+        "--query-driver=${env:LOCALAPPDATA}/stm32cube/bundles/gnu-tools-for-stm32/*/bin/arm-none-eabi-gcc.exe,${env:LOCALAPPDATA}/stm32cube/bundles/gnu-tools-for-stm32/*/bin/arm-none-eabi-g++.exe",
+        "--header-insertion=never"
+    ],
     "stm32cube-ide-clangd.path": "cube",
     "stm32cube-ide-clangd.arguments": [
         "starm-clangd",

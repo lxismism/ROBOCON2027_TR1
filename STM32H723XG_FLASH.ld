@@ -228,6 +228,11 @@ SECTIONS
   PROVIDE( __non_tls_bss_start = ADDR(.bss) );
 
   /* DMA buffers must not be placed in DTCMRAM (DMA inaccessible on H7). */
+  .motion_trace (NOLOAD) : ALIGN(32)
+  {
+    KEEP(*(.motion_trace))
+  } >RAM_D1
+
   .dma_buffer (NOLOAD) : ALIGN(32)
   {
     *(.dma_buffer)
