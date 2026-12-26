@@ -44,6 +44,8 @@
 #include "topic_pool.hpp"
 #include <array>
 #include "chassis_solution.hpp"
+#include "tim.h"
+#include "ws2812.hpp"
 
 /*-------------------------------------gpio----------------------------------------*/
 PhotoGate chassis_photogate1(PHOTOGATE1_GPIO_Port, PHOTOGATE1_Pin);
@@ -53,6 +55,9 @@ PhotoGate chassis_photogate4(PHOTOGATE4_GPIO_Port, PHOTOGATE4_Pin);
 std::array<PhotoGate*, kWheelNum> chassis_photogates
     {&chassis_photogate1, &chassis_photogate2,
      &chassis_photogate3, &chassis_photogate4};
+
+Ws2812 ws2812_strip1(&htim15, TIM_CHANNEL_1, 57U);
+Ws2812 ws2812_strip2(&htim3, TIM_CHANNEL_2, Ws2812::MAX_COUNT);
 /*-------------------------------------gpio----------------------------------------*/
 
 
@@ -323,6 +328,9 @@ uint8_t comServiceInit(){
                                on_usb_kfs_status, nullptr)) {
     Error_Handler();
     }
+
+    ws2812_strip1.init();
+    ws2812_strip2.init();
     return 0;
 }
 
