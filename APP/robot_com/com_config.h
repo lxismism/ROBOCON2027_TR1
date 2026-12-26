@@ -29,4 +29,8 @@ void can3SendTask(void *argument);
 uint8_t queue_empty_host_frame(uint8_t id);
 #ifdef __cplusplus
 }
+
+class Ws2812;
+extern Ws2812 ws2812_strip1;
+extern Ws2812 ws2812_strip2;
 #endif

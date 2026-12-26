@@ -80,7 +80,7 @@ public:
     static constexpr uint16_t kChannelValueMin = 172U;
     static constexpr uint16_t kChannelValueMid = 992U;
     static constexpr uint16_t kChannelValueMax = 1811U;
-    static constexpr uint16_t kJoyDeadBand = 150U;
+    static constexpr uint16_t kJoyDeadBand = 50U;
 
     RmPocket() = default;
 

@@ -44,6 +44,8 @@
 #include "topic_pool.hpp"
 #include <array>
 #include "chassis_solution.hpp"
+#include "tim.h"
+#include "ws2812.hpp"
 
 /*-------------------------------------gpio----------------------------------------*/
 PhotoGate chassis_photogate1(PHOTOGATE1_GPIO_Port, PHOTOGATE1_Pin);
@@ -53,6 +55,9 @@ PhotoGate chassis_photogate4(PHOTOGATE4_GPIO_Port, PHOTOGATE4_Pin);
 std::array<PhotoGate*, kWheelNum> chassis_photogates
     {&chassis_photogate1, &chassis_photogate2,
      &chassis_photogate3, &chassis_photogate4};
+
+Ws2812 ws2812_strip1(&htim15, TIM_CHANNEL_1, 57U);
+Ws2812 ws2812_strip2(&htim3, TIM_CHANNEL_2, Ws2812::MAX_COUNT);
 /*-------------------------------------gpio----------------------------------------*/
 
 
@@ -60,6 +65,9 @@ std::array<PhotoGate*, kWheelNum> chassis_photogates
 
 osThreadId_t can1Send_TaskHandle;
 CanBus fdcan1_bus(hfdcan1);
+
+C620Motor rise_motor(&fdcan1_bus, 0x202, false, 0x200, false, 3591.0f / 187.0f, 20000.0f);
+C620Motor rise2_motor(&fdcan1_bus, 0x203, false, 0x200, false, 3591.0f / 187.0f, 20000.0f);
 
 VESCMotor chassis_drivemotor1(&fdcan1_bus, 101, 
     VESCMotor::CAN_PACKET_SET_RPM, VESCMotor::CAN_PACKET_STATUS);
@@ -82,8 +90,9 @@ std::array<VESCMotor*, 4> chassis_drivemotors{&chassis_drivemotor1, &chassis_dri
 /*-------------------------------------fdcan2----------------------------------------*/
 osThreadId_t can2Send_TaskHandle;
 CanBus fdcan2_bus(hfdcan2);
-// IDs 1-4 belong to steering. Tail uses the first slot of the second C620 group.
-C620Motor tail_grip_motor(&fdcan2_bus, 0x205U, false, 0x1FFU, false);
+
+EL05Motor tail_grip_motor(&fdcan2_bus, 127U, 0xFDU, 0.0f, 0.0f, 6.0f,
+                          tail_grip::open, tail_grip::closed);
 
 C620Motor chassis_dirmotor1(&fdcan2_bus, 0x201, false, 0x200, false, 8.0f);
 C620Motor chassis_dirmotor2(&fdcan2_bus, 0x202, false, 0x200, false, 8.0f);
@@ -111,8 +120,6 @@ CanBus fdcan3_bus(hfdcan3);
 C620Motor middle_rise_motor(&fdcan3_bus, 0x201U, false, 0x200, false);
 C610Motor middle_rotate_motor(&fdcan3_bus, 0x204U, false, 0x200, false);
 
-C620Motor rise_motor(&fdcan3_bus, 0x202, false, 0x200, false, 3591.0f / 187.0f, 20000.0f);
-
 // 新版高擎的周期反馈与 MIT 控制均按夹爪任务的 5 ms 周期配置。
 static constexpr uint32_t kRotateFeedbackPeriodUs = 5000U;
 static constexpr uint8_t kRotateSendDiv = 1U;  // CAN3 task schedules each motor every 5 ms.
@@ -121,8 +128,6 @@ HtdwMotor rotate_motor(&fdcan3_bus, 1, 0.0f, 0.0f, 10.0f, -180.0f, 180.0f,
 
 EL05Motor grip_motor(&fdcan3_bus, 2, 0xFDU, 0.0f, 0.0f, 6.0f,
                      claw1_limits::kGripMinDeg, claw1_limits::kGripMaxDeg);
-
-C620Motor rise2_motor(&fdcan3_bus, 0x203, false, 0x200, false, 3591.0f / 187.0f, 20000.0f);
 
 HtdwMotor rotate2_motor(&fdcan3_bus, 5, 0.0f, 0.0f, 10.0f,
                         claw2_limits::kRotateMinDeg, claw2_limits::kRotateMaxDeg,
@@ -252,10 +257,6 @@ void MotorsAllInit(){
     20.0f, 0.0f, 0.0f, 6000.0f, 6000.0f,
     Derivative_On_Measurement, 1.0f, 0.01f);
 
-    // Commissioning only: P/P, 2 A and 90 deg/s caps, no integral while blocked.
-    tail_grip_motor.deg_init(30.0f, 0.0f, 0.0f, tail_grip::max_mA, 0.0f, NONE, 0.1f,
-                             10.0f, 0.0f, 0.0f, 90.0f, 0.0f, NONE, 0.1f, 0.01f);
-
     middle_rise_motor.deg_init(400.0f, 5000.0f, 0.0f, 20000.0f, 20000.0f,
         Derivative_On_Measurement | INCREATEMENT_OF_OUT | OutputFilter, 0.1f,
         20.0f, 0.0f, 0.0f, 6000.0f, 6000.0f,
@@ -277,7 +278,7 @@ uint8_t comServiceInit(){
     bspCanInit(&hfdcan1);
 
     canFilterInit(&hfdcan2, FDCAN_STANDARD_ID, 0, 0, FDCAN_FILTER_TO_RXFIFO0, 0);
-    canFilterInit(&hfdcan2, FDCAN_STANDARD_ID, 0, 0, FDCAN_FILTER_TO_RXFIFO1, 1);
+    canFilterInit(&hfdcan2, FDCAN_EXTENDED_ID, 0, 0, FDCAN_FILTER_TO_RXFIFO1, 0);
     bspCanInit(&hfdcan2);
 
     canFilterInit(&hfdcan3, FDCAN_EXTENDED_ID, 0, 0, FDCAN_FILTER_TO_RXFIFO0, 0);
@@ -292,6 +293,8 @@ uint8_t comServiceInit(){
     fdcan1_bus.registerDevice(&chassis_drivemotor2);
     fdcan1_bus.registerDevice(&chassis_drivemotor3);
     fdcan1_bus.registerDevice(&chassis_drivemotor4);
+    fdcan1_bus.registerDevice(&rise_motor);
+    fdcan1_bus.registerDevice(&rise2_motor);
 
     fdcan2_bus.registerDevice(&chassis_dirmotor1);
     fdcan2_bus.registerDevice(&chassis_dirmotor2);
@@ -302,10 +305,8 @@ uint8_t comServiceInit(){
     
     fdcan3_bus.registerDevice(&middle_rise_motor);
     fdcan3_bus.registerDevice(&middle_rotate_motor);
-    fdcan3_bus.registerDevice(&rise_motor);
     fdcan3_bus.registerDevice(&rotate_motor);
     fdcan3_bus.registerDevice(&grip_motor);
-    fdcan3_bus.registerDevice(&rise2_motor);
     fdcan3_bus.registerDevice(&grip2_motor);
     fdcan3_bus.registerDevice(&rotate2_motor);
 
@@ -327,6 +328,9 @@ uint8_t comServiceInit(){
                                on_usb_kfs_status, nullptr)) {
     Error_Handler();
     }
+
+    ws2812_strip1.init();
+    ws2812_strip2.init();
     return 0;
 }
 
@@ -466,8 +470,19 @@ void onVisionPoseMsg(const uint8_t *data, uint8_t len, void *user){
 
 /*-------------------------------------fdcan1----------------------------------------*/
 
+static void sendDjiPair(CanBus &bus, const uint32_t (&ids)[2], const int16_t (&commands)[2]) {
+    CanBus::ClassicPack pack{};
+    pack.type = CanBus::Type::STANDARD;
+    pack.dlc = FDCAN_DLC_BYTES_8;
+    pack.id = 0x200;
+    packDJIMotorCanMsg(pack.id, ids, commands, 2U, pack.data);
+    bus.addCanMsg(pack);
+}
+
 void can1SendTask(void *argument){
     TickType_t current = xTaskGetTickCount();
+    const uint32_t rise_ids[2] = {rise_motor.getID(), rise2_motor.getID()};
+    bool send_dji = true;
 
     for(;;){        
 
@@ -526,6 +541,17 @@ void can1SendTask(void *argument){
             }
         }
 
+        rise_motor.computeOutput();
+        rise2_motor.computeOutput();
+        if (send_dji) {
+            const int16_t commands[2] = {
+                static_cast<int16_t>(rise_motor.cmdTrans()),
+                static_cast<int16_t>(rise2_motor.cmdTrans())
+            };
+            sendDjiPair(fdcan1_bus, rise_ids, commands);
+        }
+        send_dji = !send_dji;
+
         vTaskDelayUntil(&current, 1);
     }
 }
@@ -536,42 +562,40 @@ void can1SendTask(void *argument){
 
 static void sendTailGrip() {
     const auto target = getTailGripCommand();
-    const uint32_t id = tail_grip_motor.getID();
     static tail_grip::Contact contact{};
     taskENTER_CRITICAL();
     const uint32_t rx_ms = tail_grip_motor.getLastRxTick();
-    const bool online = rx_ms != 0U && !tail_grip_motor.isOffline();
+    const bool ready = rx_ms != 0U && !tail_grip_motor.isOffline() &&
+                       tail_grip_motor.isEnabled() && tail_grip_motor.getFaultState() == 0U;
     const float deg = tail_grip_motor.getSumDeg();
     const float speed = tail_grip_motor.getDegSpeed();
-    const float measured_mA = tail_grip_motor.feedbackCurrentMA();
+    const float torque = tail_grip_motor.getTorque();
     taskEXIT_CRITICAL();
 
-    float mA = 0.0f;
-    if (target.grip_active && HAL_GetTick() - target.rc_ms < TailGripCmd::timeout_ms &&
-        online && std::isfinite(target.grip_deg) && std::isfinite(deg) &&
-        std::isfinite(speed) && std::isfinite(measured_mA)) {
-        if (contact.update(target, deg, speed, measured_mA, rx_ms) == GripHoldState::TRACKING) {
-            tail_grip_motor.setDeg(tail_grip::limit(target.grip_deg));
-            tail_grip_motor.computeOutput();
-            mA = tail_grip_motor.commandCurrentMA();
-        }
-        mA = contact.output(deg, mA);
+    const bool active = target.grip_active && HAL_GetTick() - target.rc_ms < TailGripCmd::timeout_ms &&
+                        ready && std::isfinite(target.grip_deg) && std::isfinite(deg) &&
+                        std::isfinite(speed) && std::isfinite(torque);
+    if (active) contact.update(target, deg, speed, torque, rx_ms);
+    else contact.stop();
+
+    if (active && contact.state == GripHoldState::TRACKING) {
+        tail_grip_motor.setMIT(tail_grip::limit(target.grip_deg), tail_grip::kp, tail_grip::kd);
     } else {
-        contact = {};
+        const float hold = active && contact.state == GripHoldState::HOLDING ? tail_grip::hold_torque_nm : 0.0f;
+        tail_grip_motor.setMIT(0.0f, 0.0f, 0.0f, hold);
     }
     tail_grip::published.store(contact.state, std::memory_order_relaxed);
-    tail_grip_motor.setCmd(mA);
-    const int16_t current = static_cast<int16_t>(tail_grip_motor.cmdTrans());
+
     CanBus::ClassicPack pack{};
+    if (!tail_grip_motor.buildTx(pack.data)) return;
     pack.id = tail_grip_motor.getTxID();
-    pack.type = CanBus::Type::STANDARD;
+    pack.type = CanBus::Type::EXTENDED;
     pack.dlc = FDCAN_DLC_BYTES_8;
-    packDJIMotorCanMsg(pack.id, &id, &current, 1U, pack.data);
     fdcan2_bus.addCanMsg(pack);
 }
 
 void can2SendTask(void *argument){
-    bool send_tail = true;
+    uint8_t phase = 0;
     TickType_t current = xTaskGetTickCount();
 
     for(;;){     
@@ -600,10 +624,9 @@ void can2SendTask(void *argument){
         for(uint8_t i = 0; i < 8; ++i) pack.data[i] = data[i];
         fdcan2_bus.addCanMsg(pack);
 
-        // Steering stays at 1 kHz. Alternate the two grippers at 500 Hz each.
-        if (send_tail) {
-            sendTailGrip();
-        } else {
+        // 10 ms cycle: steering 1 kHz, middle gripper 500 Hz, tail 200 Hz.
+        if (phase % 5U == 0U) sendTailGrip();
+        if (phase % 2U == 1U) {
             const ClawUnitCmd middle = getMiddleClawCommand();
             CanBus::ClassicPack middle_pack{};
             middle_pack.id = middle_grip_motor.getTxID();
@@ -622,7 +645,7 @@ void can2SendTask(void *argument){
             }
         }
 
-        send_tail = !send_tail;
+        if (++phase == 10U) phase = 0;
 
         vTaskDelayUntil(&current, 1);
     }
@@ -634,19 +657,16 @@ void can2SendTask(void *argument){
 
 void can3SendTask(void *argument){
     TickType_t current = xTaskGetTickCount();
-    // Send DJI every 1 ms and stagger the extended motors at 200 Hz each.
+    // Send DJI every 2 ms independently of the 5 ms extended motor schedule.
+    bool send_dji = true;
     CanDevice *const slots[] = {&grip_motor, &rotate_motor, nullptr, &grip2_motor, &rotate2_motor};
     uint8_t phase = 0;
-    // CAN3 shares one 0x200 frame across all four DJI motors.
-    const uint32_t motor_ids[4] = {
-        middle_rise_motor.getID(), rise_motor.getID(),
-        rise2_motor.getID(), middle_rotate_motor.getID()
-    };
+    const uint32_t motor_ids[2] = {middle_rise_motor.getID(), middle_rotate_motor.getID()};
 
     for(;;){
         {
             const ClawUnitCmd middle = getMiddleClawCommand();
-            int16_t commands[4]{};
+            int16_t commands[2]{};
             if (middle.rise_active && middle_rise_motor.getLastRxTick() != 0U) {
                 middle_rise_motor.setDeg(middle.rise_deg);
                 middle_rise_motor.computeOutput();
@@ -655,20 +675,13 @@ void can3SendTask(void *argument){
             if (middle.rotate_active && middle_rotate_motor.getLastRxTick() != 0U) {
                 middle_rotate_motor.setDeg(middle.rotate_deg);
                 middle_rotate_motor.computeOutput();
-                commands[3] = static_cast<int16_t>(middle_rotate_motor.cmdTrans());
+                commands[1] = static_cast<int16_t>(middle_rotate_motor.cmdTrans());
             }
 
-            rise_motor.computeOutput();
-            rise2_motor.computeOutput();
-            commands[1] = static_cast<int16_t>(rise_motor.cmdTrans());
-            commands[2] = static_cast<int16_t>(rise2_motor.cmdTrans());
-
-            CanBus::ClassicPack pack{};
-            pack.type = CanBus::Type::STANDARD;
-            pack.dlc = FDCAN_DLC_BYTES_8;
-            pack.id = 0x200;
-            packDJIMotorCanMsg(pack.id, motor_ids, commands, 4U, pack.data);
-            fdcan3_bus.addCanMsg(pack);
+            if (send_dji) {
+                sendDjiPair(fdcan3_bus, motor_ids, commands);
+            }
+            send_dji = !send_dji;
         }
 
         if (auto *motor = slots[phase]) {

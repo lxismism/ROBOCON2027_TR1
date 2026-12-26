@@ -20,6 +20,7 @@
 #include "topic_pool.hpp"
 
 #include "pid_controller.hpp"
+#include "bsp_dwt.h"
 
 #include "ramp_planner.hpp"
 #include "hermite_path.hpp"       
@@ -52,7 +53,7 @@ PID_t pid_x_pos{.Kp = 1.0f, .Ki = 0.4f, .Kd = 0.3f,
     .IntegralLimit = 1.5f, .Maxout = 1.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 PID_t pid_y_pos{.Kp = 1.0f, .Ki = 0.4f, .Kd = 0.3f, 
     .IntegralLimit = 1.5f, .Maxout = 1.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
-PID_t pid_deg_pos{.Kp = 5.0f, .Ki = 0.0f, .Kd = 0.3f, 
+PID_t pid_deg_pos{.Kp = 3.0f, .Ki = 0.0f, .Kd = 0.15f, 
     .IntegralLimit = 720.0f, .Maxout = 720.0f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 S_RampPlanner planner_x{};
 S_RampPlanner planner_y{};
@@ -68,21 +69,29 @@ static S_RampPlanner planner_path_speed{};
 
 // 路径跟踪专用的位置环，只用 P：
 // 速度大小由前馈给定；积分项面对恒定的横向偏差会一直累积（积分饱和），破坏匀速，所以 Ki = 0。
-static PID_t pid_x_track{.Kp = 1.0f, .Ki = 0.0f, .Kd = 0.0f,
+static PID_t pid_x_track{.Kp = 2.2f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
-static PID_t pid_y_track{.Kp = 1.0f, .Ki = 0.0f, .Kd = 0.0f,
+static PID_t pid_y_track{.Kp = 2.2f, .Ki = 0.0f, .Kd = 0.0f,
     .IntegralLimit = 0.0f, .Maxout = 2.5f, .DeadBand = 0.01f, .Improve = Derivative_On_Measurement};
 
-static constexpr float kPathSpeed     = 0.7f;   // 巡航速度 m/s
-static constexpr float kPathLookahead = 0.41f;   // 前瞻距离 m，只用于取前馈方向
-static constexpr float kPathAccel     = 5.0f;   // 速度斜坡的加速度 m/s^2
+static constexpr float kPathSpeed     = 2.0f;   // 巡航速度 m
+static constexpr float kPathLookahead = 0.46f;   // 前瞻距离 m，只用于取前馈方向
+static constexpr float kPathAccel     = 7.0f;   // 速度斜坡的加速度 m/s^2
 static constexpr float kPathJerk      = 60.0f;   // 速度斜坡的jerk m/s^3
-static constexpr float kPathBrakeDist = 0.5f;   // 距终点这么远开始线性降速 m
-static constexpr float kPathLatAccel  = 1.2f;   // 等效侧向加速度 m/s^2，越小越保守
+static constexpr float kPathBrakeDist = 1.8f;   // 距终点这么远开始线性降速 m
+static constexpr float kPathLatAccel  = 1.9f;   // 等效侧向加速度 m/s^2，越小越保守
 static constexpr float kPathAngleSpan = 0.8f;   // 转弯减速前瞻距离 m
 static constexpr float kPathAngleDead = 3.0f;    // 转向角死区，度；小于它视为直线
 static constexpr float kPathDoneSpeed = 0.2f;   // 到位速度阈值 m/s
 static constexpr float kPathDoneDist  = 0.2f;   // 到位剩余弧长阈值 m
+
+// 下坡路径（前 3.2m 下坡：去大地块区/拿球区）专用速度曲线
+static constexpr float kSlopeEntrySpeed   = 1.0f;        // 坡前 0~1m 的巡航速度 m/s
+static constexpr float kSlopeAccelStartS  = 1.0f;        // 下坡 1m 后开始线性加速 m
+static constexpr float kSlopeAccelEndS    = 3.2f;        // 下坡 3.2m 处结束加速 m
+static constexpr float kSlopePeakSpeed    = 2.2f;        // 坡末（3.2m）目标速度 m/s
+static constexpr float kSlopeDecelEndS    = 3.7f;        // 加速后线性回落到出口速度的结束弧长 m
+static constexpr float kSlopeExitSpeed    = kPathSpeed;  // 坡后/出口速度，与常规巡航一致 m/s
 
 // yaw 旋转时机
 enum class YawTurnPhase : uint8_t {
@@ -91,20 +100,54 @@ enum class YawTurnPhase : uint8_t {
     END,  //终点前转
 };
 
-static constexpr float kYawMetersPer90  = 0.6f;     // 每 90° 摊多少米，唯一的核心旋钮
+// yaw 旋转方向
+enum class YawTurnDir : uint8_t {
+    AUTO = 0,   // 走最短路径
+    CW,         // 顺时针
+    CCW,        // 逆时针
+};
+
+static constexpr float kYawEndMargin = 0.05f;   // END 模式转完时距终点的距离 m
+static constexpr float kYawMetersPer90  = 0.9f;     // 每 90° 摊多少米，唯一的核心旋钮
 static constexpr float kYawMinPathSpeed = 0.25f;    // 窗口内最小平移速度，防死锁
-static constexpr float kYawOmegaLimit   = 300.0f;   // 输出角速度限幅 deg/s
+static constexpr float kYawOmegaLimit   = 180.0f;   // 输出角速度限幅 deg/s
 static constexpr float kYawDoneDeg      = 7.0f;     // 到位判定：yaw 误差阈值
 static constexpr float kYawDoneOmega    = 10.0f;    // 到位判定：角速度阈值 deg/s
 
+// 路径跟踪 yaw 控制（IMU 角度帧差分测 ω + IMU yaw 连续积分）
+static constexpr float kYawKp           = 2.2f;     // 角度外环 P, 1/s
+static constexpr float kYawKdRate       = 0.55f;    // 实测角速度内环阻尼
+static constexpr float kYawPhaseLeadS   = 0.12f;    // 参考/前馈相位超前, s
+static constexpr uint16_t kYawImuStaleMs = 60U;     // IMU超过这么久没新帧则角速度失效
+
 // 本次路径的 yaw 配置，rebuildPath() 里从 PathPreset 取出来
 static YawTurnPhase path_yaw_phase = YawTurnPhase::NONE;
+static YawTurnDir path_yaw_dir = YawTurnDir::AUTO;
 static float path_yaw_target_deg   = 0.0f;
 
 static float yaw_window_start_s = 0.0f;     // 窗口起点弧长
 static float yaw_window_len     = 0.0f;     // 窗口长度 m
 static float yaw_from_deg       = 0.0f;     // 进入路径时的 yaw
 static float yaw_delta_deg      = 0.0f;     // 带符号的转角
+
+// yaw 估计状态（连续角，1kHz积分 IMU 角速度）
+static float yaw_fused_cont     = 0.0f;
+static float yaw_rate_meas      = 0.0f;
+static bool  yaw_rate_valid     = false;
+static uint32_t yaw_imu_seq_last = 0U;
+static uint16_t yaw_imu_stale_ms = 0U;
+static uint32_t yaw_ctrl_dwt_cnt = 0U;
+
+// 调试观测（路径跟踪 yaw 控制内部量，供 DAPLink 采样脚本读取；不参与控制）
+static volatile struct {
+    float s_yaw;            // 采样yaw参考/前馈用的弧长(含相位超前)
+    float v_ref;            // 速度规划输出 m/s
+    float yaw_ref_deg;      // 当前连续yaw参考
+    float yaw_err_deg;      // yaw_ref - yaw_fused_cont
+    float yaw_ff_dps;       // 前馈角速度 deg/s
+    float omega_des_dps;    // 外环输出的期望角速度(阻尼前) deg/s
+    float omega_cmd_dps;    // 最终下发给底盘的角速度指令 deg/s
+} dbg_yaw_ctrl{};
 
 // 写死参数的路径：每行 = {ax3, ax2, ax1, ax0, ay3, ay2, ay1, ay0}
 // kChassisPathSegNum 是实际使用的段数，表的行数固定为 kMaxSegNum，多出来的行不读
@@ -222,12 +265,12 @@ static constexpr float kChassisPathCoef[HermitePath::kMaxSegNum][8] = {
 /*------------------------------ 以下为 蓝场路径表 ------------------------------*/  
 //启动区去天空块区
 static constexpr HermitePath::Point kPathMoveToSkyAreaPoints[] = {
-    {0.0f, 0.0f},       // 起点（运行时用 vision 位姿覆盖，这里写什么都行）
-    {0.85f,4.454f},
+    {0.0f, 0.0f},
+    {0.85f, 4.514f},
 };
 static constexpr HermitePath::Direction kPathMoveToSkyAreaDirs[] = {
-    {0.0f, 0.0f},       // 起点方向（运行时自动算，这里写什么都行）
-    {0.85f,4.454f},
+    {0.908f, 4.503f},
+    {0.908f, 4.759f},
 };
 
 
@@ -237,106 +280,105 @@ static constexpr HermitePath::Point kPathMoveToChangeArea1Points[] = {
     {1.657f, 2.187f},
     {2.473f, 0.651f},
     {5.726f, 0.513f},
-    {8.909f, 0.485f},
-    {9.393f, 1.44f},
-    {8.328f, 2.007f},
+    {9.067f, 0.559f},
+    {10.183f, 1.337f},
+    {9.228f, 2.057f},
     {4.632f, 1.994f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea1Dirs[] = {
-    {0.0f, 0.0f},
-    {0.324f, -1.177f},
-    {1.452f, -0.442f},
-    {1.149f, -0.042f},
-    {0.941f, 0.457f},
-    {-0.388f, 1.702f},
-    {-1.118f, 0.014f},
-    {-1.577f, 0.0f},
+    {0.145f, -1.248f},
+    {0.302f, -1.065f},
+    {1.27f, -0.523f},
+    {1.814f, -0.025f},
+    {1.163f, 0.132f},
+    {-0.084f, 1.584f},
+    {-1.583f, 0.181f},
+    {-2.528f, -0.008f},
 };
 
 //交换区去大地块区
 static constexpr HermitePath::Point kPathMoveToGroundArea1Points[] = {
     {4.633f, 1.975f},
-    {7.836f, 1.975f},
-    {8.982f, 1.862f},
-    {9.536f, 1.037f},
+    {8.136f, 1.975f},
+    {9.182f, 1.862f},
+    {9.836f, 1.037f},
 };
 static constexpr HermitePath::Direction kPathMoveToGroundArea1Dirs[] = {
-    {1.011f, 0.0f},
-    {0.705f, -0.018f},
-    {0.332f, -0.299f},
-    {0.197f, -0.631f},
+    {1.106f, 0.0f},
+    {0.737f, -0.019f},
+    {0.326f, -0.293f},
+    {0.209f, -0.668f},
 };
 
 //大地块去交换区 
 static constexpr HermitePath::Point kPathMoveToChangeArea2Points[] = {
-    {9.536f, 1.075f},
-    {8.617f, 1.966f},
+    {9.639f, 1.037f},
+    {8.828f, 1.975f},
     {4.792f, 1.975f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea2Dirs[] = {
-    {-0.319f, 1.181f},
-    {-2.206f, 0.0f},
-    {-2.794f, 0.0f},
+    {-0.366f, 1.143f},
+    {-2.28f, 0.0f},
+    {-2.948f, 0.0f},
 };
 
 
 //交换区回大地块区
 static constexpr HermitePath::Point kPathMoveToGroundArea2Points[] = {
     {4.633f, 1.975f},
-    {7.836f, 1.975f},
-    {8.982f, 1.862f},
-    {9.536f, 1.037f},
+    {8.136f, 1.975f},
+    {9.182f, 1.862f},
+    {9.836f, 0.787f},
 };
 static constexpr HermitePath::Direction kPathMoveToGroundArea2Dirs[] = {
-    {1.011f, 0.0f},
-    {0.705f, -0.018f},
-    {0.332f, -0.299f},
-    {0.197f, -0.631f},
+    {1.106f, 0.0f},
+    {0.737f, -0.019f},
+    {0.358f, -0.322f},
+    {0.249f, -0.799f},
 };
 
 //大地块区回交换区
 static constexpr HermitePath::Point kPathMoveToChangeArea3Points[] = {
-    {9.517f, 0.766f},
-    {8.607f, 1.881f},
-    {7.679f, 1.975f},
-    {4.736f, 1.975f},
+    {9.639f, 1.037f},
+    {8.828f, 2.045f},
+    {4.792f, 1.975f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea3Dirs[] = {
-    {-0.456f, 0.988f},
-    {-0.634f, 0.051f},
-    {-1.489f, 0.0f},
-    {-1.619f, 0.0f},
+    {-0.382f, 1.193f},
+    {-2.303f, 0.0f},
+    {-2.948f, 0.0f},
 };
 
 //交换区去拿球区
 static constexpr HermitePath::Point kPathMoveToBallPoints[] = {
     {4.792f, 1.975f},
-    {7.814f, 1.975f},
-    {8.956f, 2.049f},
-    {9.526f, 3.203f},
+    {7.814f, 1.945f},
+    {9.305f, 1.947f},
+    {9.639f, 3.147f},
     {9.75f, 5.0f},
+
 };
 static constexpr HermitePath::Direction kPathMoveToBallDirs[] = {
     {1.581f, 0.0f},
-    {0.892f, 0.016f},
-    {0.348f, 0.218f},
-    {0.15f, 0.844f},
-    {0.0f, 0.988f},
+    {1.619f, -0.298f},
+    {0.859f, 0.64f},
+    {0.15f, 0.845f},
+    {0.0f, 1.013f},
 };
 
 //拿球区区回交换区
 static constexpr HermitePath::Point kPathMoveToChangeArea4Points[] = {
     {9.714f, 4.506f},
     {9.554f, 3.006f},
-    {9.011f, 2.069f},
-    {7.836f, 1.975f},
+    {9.105f, 1.928f},
+    {7.836f, 2.025f},
     {4.716f, 1.975f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea4Dirs[] = {
     {-0.045f, -0.724f},
-    {-0.197f, -0.872f},
-    {-0.675f, -0.253f},
-    {-1.182f, 0.0f},
+    {-0.203f, -0.901f},
+    {-0.882f, -0.169f},
+    {-1.208f, 0.0f},
     {-1.716f, 0.0f},
 };
 /*------------------------------ 以上为 蓝场路径表 ------------------------------*/
@@ -347,27 +389,29 @@ struct PathPreset{
     uint8_t point_num;
     YawTurnPhase yaw_phase;
     float yaw_target_deg;
+    YawTurnDir yaw_dir;
 };
 
 template<typename P, typename D, size_t N>
 constexpr PathPreset makePreset(const P (&points)[N], const D (&dirs)[N],
                                 YawTurnPhase yaw_phase = YawTurnPhase::NONE,
-                                float yaw_target_deg = 0.0f){
+                                float yaw_target_deg = 0.0f,
+                                YawTurnDir yaw_dir = YawTurnDir::AUTO){
     static_assert(N >= 2U && N <= (static_cast<size_t>(HermitePath::kMaxSegNum) + 1U),
         "每条路径的点数必须在 2~8");
-    return PathPreset{points, dirs, static_cast<uint8_t>(N), yaw_phase, yaw_target_deg};
+    return PathPreset{points, dirs, static_cast<uint8_t>(N), yaw_phase, yaw_target_deg, yaw_dir};
 }
 
 static constexpr PathPreset kPathPresets[] = {
-    // 末尾两个参数：{转的时机, 绝对目标 yaw}；不写就是 NONE、0
+    // 末尾三个参数：{转的时机, 绝对目标 yaw, 旋转方向}；不写就是 NONE、0、AUTO
     makePreset(kPathMoveToSkyAreaPoints,     kPathMoveToSkyAreaDirs),                                       // 0 SKY_AREA
-    makePreset(kPathMoveToChangeArea1Points, kPathMoveToChangeArea1Dirs, YawTurnPhase::START, 90.0f),      // 1 CHANGE_AREA_1  ← yaw 待重定
-    makePreset(kPathMoveToGroundArea1Points, kPathMoveToGroundArea1Dirs, YawTurnPhase::START,  -90.0f),      // 2 GROUND_AREA_1  ← yaw 待重定
-    makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs, YawTurnPhase::START, 90.0f),      // 3 CHANGE_AREA_2
-    makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs, YawTurnPhase::END,    -90.0f),      // 4 GROUND_AREA_2
-    makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, 90.0f),      // 5 CHANGE_AREA_3
-    makePreset(kPathMoveToBallPoints,        kPathMoveToBallDirs,        YawTurnPhase::END,     0.0f),      // 6 BALL
-    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, 90.0f),      // 7 CHANGE_AREA_4
+    makePreset(kPathMoveToChangeArea1Points, kPathMoveToChangeArea1Dirs, YawTurnPhase::START, 90.0f,YawTurnDir::CCW),      // 1 CHANGE_AREA_1  ← yaw 待重定
+    makePreset(kPathMoveToGroundArea1Points, kPathMoveToGroundArea1Dirs, YawTurnPhase::END,  -90.0f,YawTurnDir::CCW),      // 2 GROUND_AREA_1  ← yaw 待重定
+    makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs, YawTurnPhase::START, 90.0f,YawTurnDir::CW),      // 3 CHANGE_AREA_2
+    makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs, YawTurnPhase::END,    -90.0f,YawTurnDir::CCW),      // 4 GROUND_AREA_2
+    makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, 90.0f,YawTurnDir::CW),      // 5 CHANGE_AREA_3
+    makePreset(kPathMoveToBallPoints,        kPathMoveToBallDirs,        YawTurnPhase::END,     180.0f,YawTurnDir::CCW),      // 6 BALL
+    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, -90.0f,YawTurnDir::CCW),      // 7 CHANGE_AREA_4
 };
 
 static constexpr uint8_t kPathPresetNum =
@@ -478,7 +522,7 @@ void ChassisForAuto(){
     PID_Calculate(&pid_y_pos, vision_pose_msg.y, ramp_y, planner_y.getAccel());
 
 
-    const float yaw_now = vision_pose_msg.yaw_deg;                 // 窗口值 [-180,180)
+    const float yaw_now = imu_data_msg.yaw_deg;                 // 窗口值 [-180,180)
     const float yaw_ref = yaw_now + math_utils::WrapAngle(
                                     chassis_cmd_msg.yaw_deg - yaw_now, -180.0f, 180.0f);
     ramp_yaw = planner_yaw.computeOutput(yaw_ref, 720.0f);
@@ -580,6 +624,69 @@ static float yawWindowSpeedLimit(float s_proj){
     return kWheelSpeedMax / (1.0f + slope * kWheelRadiusMax);
 }
 
+// 是否是从交换区出发、前 3.2m 为下坡的路径
+static bool isSlopeStartPath(uint8_t path_id){
+    return path_id == static_cast<uint8_t>(ChassisPathId::GROUND_AREA_1) ||
+           path_id == static_cast<uint8_t>(ChassisPathId::GROUND_AREA_2) ||
+           path_id == static_cast<uint8_t>(ChassisPathId::BALL);
+}
+
+// 下坡路径期望速度：0~1m 入口速度，1~3.2m 线性升到峰值，3.2~3.7m 线性回落到出口速度
+static float slopePathSpeedTarget(float s_proj){
+    if(s_proj <= kSlopeAccelStartS){
+        return kSlopeEntrySpeed;
+    }
+    if(s_proj <= kSlopeAccelEndS){
+        const float u = (s_proj - kSlopeAccelStartS) /
+                        (kSlopeAccelEndS - kSlopeAccelStartS);
+        return kSlopeEntrySpeed + (kSlopePeakSpeed - kSlopeEntrySpeed) * u;
+    }
+    if(s_proj <= kSlopeDecelEndS){
+        const float u = (s_proj - kSlopeAccelEndS) /
+                        (kSlopeDecelEndS - kSlopeAccelEndS);
+        return kSlopePeakSpeed + (kSlopeExitSpeed - kSlopePeakSpeed) * u;
+    }
+    return kSlopeExitSpeed;
+}
+
+// 路径开始时重置 yaw 估计：以当前 IMU yaw 作为连续角起点
+static void resetYawEstimator(void){
+    yaw_fused_cont = imu_data_msg.yaw_deg;
+    yaw_rate_meas = 0.0f;
+    yaw_rate_valid = false;
+    yaw_imu_seq_last = imu_data_msg.seq;
+    yaw_imu_stale_ms = 0U;
+    yaw_ctrl_dwt_cnt = DWT->CYCCNT;
+}
+
+// 1kHz 更新：
+// - 用 IMU 角度帧差分得到的角速度(约200Hz更新)积分预测 yaw；
+// - IMU 超过 kYawImuStaleMs 没有新帧则角速度失效，不使用其做阻尼。
+static void updateYawEstimator(void){
+    float dt = DWT_GetDeltaT(&yaw_ctrl_dwt_cnt);
+    if(!(dt > 0.0003f && dt < 0.02f)){
+        dt = 0.001f;
+    }
+
+    if(imu_data_msg.seq != yaw_imu_seq_last){
+        yaw_imu_seq_last = imu_data_msg.seq;
+        yaw_imu_stale_ms = 0U;
+    } else if(yaw_imu_stale_ms < 0xFFFFU){
+        ++yaw_imu_stale_ms;     // 1ms控制周期，近似毫秒
+    }
+
+    yaw_rate_valid = (imu_data_msg.seq != 0U) && (yaw_imu_stale_ms <= kYawImuStaleMs);
+    if(yaw_rate_valid){
+        yaw_rate_meas = imu_data_msg.yaw_rate_dps;
+        if(yaw_rate_meas > 900.0f) yaw_rate_meas = 900.0f;
+        if(yaw_rate_meas < -900.0f) yaw_rate_meas = -900.0f;
+    } else {
+        yaw_rate_meas = 0.0f;
+    }
+
+    yaw_fused_cont += yaw_rate_meas * dt;
+}
+
 void ChassisForPathTracking(){
     if(chassis_cmd_msg.cmd_type != ControlMode::PATH_TRACKING) return;
 
@@ -587,6 +694,8 @@ void ChassisForPathTracking(){
         SteerChassis_solver.stop();
         return;
     }
+
+    updateYawEstimator();
 
     const float pose_x = vision_pose_msg.x;
     const float pose_y = vision_pose_msg.y;
@@ -601,11 +710,11 @@ void ChassisForPathTracking(){
     const ChassisTwist actual_twist = SteerChassis_solver.getChassisTwist();
     const float actual_speed = std::sqrt(actual_twist.vx * actual_twist.vx +
                                          actual_twist.vy * actual_twist.vy);
-    const float yaw_err = std::fabs(math_utils::WrapAngle(
-        (yaw_from_deg + yaw_delta_deg) - vision_pose_msg.yaw_deg, -180.0f, 180.0f));
+    const float yaw_done_err = std::fabs(math_utils::WrapAngle(
+        (yaw_from_deg + yaw_delta_deg) - yaw_fused_cont, -180.0f, 180.0f));
     const bool yaw_done = (path_yaw_phase == YawTurnPhase::NONE) ||
-                          ((yaw_err < kYawDoneDeg) &&
-                           (std::fabs(actual_twist.deg_omega) < kYawDoneOmega));
+                          ((yaw_done_err < kYawDoneDeg) &&
+                           (std::fabs(yaw_rate_meas) < kYawDoneOmega));
     const bool done = (actual_speed < kPathDoneSpeed) &&
                       ((total_s - s_proj) < kPathDoneDist) &&
                       yaw_done;
@@ -615,13 +724,22 @@ void ChassisForPathTracking(){
     }
 
     // 剩余路程 → 收尾降速
+    const bool slope_path = isSlopeStartPath(static_cast<uint8_t>(chassis_cmd_msg.path_id));
+    const float base_speed = slope_path ? kSlopeExitSpeed : kPathSpeed;
+
     float speed_scale = (total_s - s_proj) / kPathBrakeDist;
     math_utils::Clamp(speed_scale, 0.0f, 1.0f);
-    const float v_end_tar = kPathSpeed * speed_scale;
+    const float v_end_tar = base_speed * speed_scale;
     const float v_corner = cornerSpeedLimitByAngle(s_proj);              // 过弯限速
     const float v_yaw = yawWindowSpeedLimit(s_proj);                     // 旋转窗口限速
 
-    float v_tar = (v_corner < v_end_tar) ? v_corner : v_end_tar;
+    // 下坡路径按坡段速度曲线，其余路径保持匀速；再统一被终点/过弯/旋转窗口限速约束
+    const float v_des = slope_path ? slopePathSpeedTarget(s_proj) : kPathSpeed;
+
+    float v_tar = (v_des < v_end_tar) ? v_des : v_end_tar;
+    if(v_corner < v_tar){
+        v_tar = v_corner;
+    }
     if(v_yaw < v_tar){
         v_tar = v_yaw;
     }
@@ -647,26 +765,52 @@ void ChassisForPathTracking(){
     twist.vx = PID_Calculate(&pid_x_track, pose_x, ref.x, v_ref * look.tx);
     twist.vy = PID_Calculate(&pid_y_track, pose_y, ref.y, v_ref * look.ty);
 
-    const float yaw_now = vision_pose_msg.yaw_deg;
-    float yaw_ref = yaw_from_deg;                        // 默认：窗口之前 = 起点角
+    // 参考 yaw 与前馈按“提前 tau_lead”采样，补偿执行机构角速度响应滞后
+    float s_yaw = s_proj + v_ref * kYawPhaseLeadS;
+    math_utils::Clamp(s_yaw, 0.0f, total_s);
 
+    float yaw_ref_base = yaw_from_deg;                   // 默认：窗口之前 = 起点角
     if(yaw_window_len > 1e-6f){
         const float s_end = yaw_window_start_s + yaw_window_len;
 
-        if(s_proj >= s_end){
-            yaw_ref = yaw_from_deg + yaw_delta_deg;      // 窗口之后 = 终点角
-        } else if(s_proj > yaw_window_start_s){
-            const float u = (s_proj - yaw_window_start_s) / yaw_window_len;
+        if(s_yaw >= s_end){
+            yaw_ref_base = yaw_from_deg + yaw_delta_deg; // 窗口之后 = 终点角
+        } else if(s_yaw > yaw_window_start_s){
+            const float u = (s_yaw - yaw_window_start_s) / yaw_window_len;
             const float w = u * u * u * (u * (u * 6.0f - 15.0f) + 10.0f);   // 五次 smootherstep
-            yaw_ref = yaw_from_deg + yaw_delta_deg * w;
+            yaw_ref_base = yaw_from_deg + yaw_delta_deg * w;
         }
     }
-    yaw_ref = yaw_now + math_utils::WrapAngle(yaw_ref - yaw_now, -180.0f, 180.0f);
 
-    const float yaw_ff = yawSlope(s_proj) * v_ref * kRadToDeg;
-    float omega_cmd = PID_Calculate(&pid_deg_pos, yaw_now, yaw_ref, yaw_ff);
+    float yaw_ref;
+    if(path_yaw_dir == YawTurnDir::AUTO){
+        // 自动方向：取离当前连续yaw最近的等价目标
+        yaw_ref = yaw_fused_cont + math_utils::WrapAngle(
+            yaw_ref_base - yaw_fused_cont, -180.0f, 180.0f);
+    } else {
+        yaw_ref = yaw_ref_base;                         // 指定方向的大角度旋转保持连续差
+    }
+
+    const float yaw_ctrl_err = yaw_ref - yaw_fused_cont;
+    const float yaw_ff = yawSlope(s_yaw) * v_ref * kRadToDeg;
+    float omega_des = yaw_ff + kYawKp * yaw_ctrl_err;
+    math_utils::Clamp(omega_des, -kYawOmegaLimit, kYawOmegaLimit);
+
+    // 连续阻尼：用IMU角速度(约200Hz差分)做内环，不再对低刷新率的雷达yaw在1ms里差分
+    float omega_cmd = omega_des;
+    if(yaw_rate_valid){
+        omega_cmd = omega_des + kYawKdRate * (omega_des - yaw_rate_meas);
+    }
     math_utils::Clamp(omega_cmd, -kYawOmegaLimit, kYawOmegaLimit);
     twist.deg_omega = omega_cmd;
+
+    dbg_yaw_ctrl.s_yaw = s_yaw;
+    dbg_yaw_ctrl.v_ref = v_ref;
+    dbg_yaw_ctrl.yaw_ref_deg = yaw_ref;
+    dbg_yaw_ctrl.yaw_err_deg = yaw_ctrl_err;
+    dbg_yaw_ctrl.yaw_ff_dps = yaw_ff;
+    dbg_yaw_ctrl.omega_des_dps = omega_des;
+    dbg_yaw_ctrl.omega_cmd_dps = omega_cmd;
 
     SteerChassis_solver.run(twist);
 }
@@ -678,6 +822,7 @@ void rebuildPath(uint8_t path_id){
 
     if(kChassisPathMode == ChassisPathMode::FIXED){
         path_yaw_phase = YawTurnPhase::NONE;
+        path_yaw_dir = YawTurnDir::AUTO;
         path_yaw_target_deg = 0.0f;
         chassis_path.setCoef(kChassisPathCoef, kChassisPathSegNum);
         return;
@@ -685,6 +830,7 @@ void rebuildPath(uint8_t path_id){
 
     if(path_id >= kPathPresetNum){
         path_yaw_phase = YawTurnPhase::NONE;
+        path_yaw_dir = YawTurnDir::AUTO;
         path_yaw_target_deg = 0.0f;
         chassis_path.clear();
         return;
@@ -692,6 +838,7 @@ void rebuildPath(uint8_t path_id){
 
     const PathPreset &preset = kPathPresets[path_id];
     path_yaw_phase = preset.yaw_phase;
+    path_yaw_dir = preset.yaw_dir;
     path_yaw_target_deg = preset.yaw_target_deg;
 
     HermitePath::Point points[HermitePath::kMaxSegNum + 1U]{};
@@ -716,16 +863,24 @@ void rebuildPath(uint8_t path_id){
 void rebuildYawWindow(void){
     yaw_window_start_s = 0.0f;
     yaw_window_len     = 0.0f;
-    yaw_from_deg       = vision_pose_msg.yaw_deg;
+    yaw_from_deg       = imu_data_msg.yaw_deg;
     yaw_delta_deg      = 0.0f;
+    resetYawEstimator();
 
     if(path_yaw_phase == YawTurnPhase::NONE || !chassis_path.isValid()){
         return;
     }
 
-    yaw_delta_deg = math_utils::WrapAngle(path_yaw_target_deg - yaw_from_deg, -180.0f, 180.0f);
-    if(std::fabs(yaw_delta_deg) < 0.5f){
-        return;
+    const float short_delta = math_utils::WrapAngle(path_yaw_target_deg - yaw_from_deg, -180.0f, 180.0f);
+    if(std::fabs(short_delta) < 1.0f){
+        return;     // 已经在目标上，不因指定方向而强行转一圈
+    }
+
+    yaw_delta_deg = short_delta;
+    if(path_yaw_dir == YawTurnDir::CCW){
+        if(yaw_delta_deg < 0.0f) yaw_delta_deg += 360.0f;
+    } else if(path_yaw_dir == YawTurnDir::CW){
+        if(yaw_delta_deg > 0.0f) yaw_delta_deg -= 360.0f;
     }
 
     const float total_s = chassis_path.getTotalLength();
@@ -736,7 +891,7 @@ void rebuildYawWindow(void){
         yaw_window_start_s = 0.0f;
         yaw_window_len     = len;
     } else {
-        float end_s = total_s - kPathBrakeDist;
+        float end_s = total_s - kYawEndMargin;
         if(end_s < 0.0f) end_s = 0.0f;
         yaw_window_start_s = (end_s > len) ? (end_s - len) : 0.0f;
         yaw_window_len     = end_s - yaw_window_start_s;
