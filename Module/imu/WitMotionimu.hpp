@@ -35,9 +35,16 @@ rx_state_Witimu_t state_{rx_state_Witimu_t::WAIT_HEADER};
 uint8_t rx_buf_[kRxBufLen]{};
 uint8_t rx_idx_{};
 
-pub_imu_data newest_data_{};
-pub_imu_data offset_{};
-bool is_inited_{false};
+    pub_imu_data newest_data_{};
+    pub_imu_data offset_{};
+    bool is_inited_{false};
+
+    // 角度帧(yaw)差分求角速度，只在收到新帧时更新
+    float last_yaw_deg_{0.0f};
+    float yaw_rate_dps_{0.0f};
+    uint32_t last_frame_cyc_{0};
+    uint32_t seq_{0};
+    bool has_last_frame_{false};
 
 void resetState(){
     state_ = rx_state_Witimu_t::WAIT_HEADER;

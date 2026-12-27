@@ -30,15 +30,17 @@ static bool kfsSticksCentered(const pub_rc_data &rc){
 //升降速度限制
 constexpr float kRiseStickSpeedDegS = 360.0f;
 //旋转速度限制
-constexpr float kRotateStickSpeedDegS = 90.0f;
+constexpr float kRotateStickSpeedDegS = 180.0f;
 //夹爪速度限制
-constexpr float kGripStickSpeedDegS = 90.0f;
+constexpr float kGripStickSpeedDegS =540.0f;
 //高擎限位
 constexpr float kOuterRotateMinDeg = -180.0f;
 constexpr float kOuterRotateMaxDeg = 180.0f;
 //自动升降的最大推进速度
-constexpr float kLiftMaxRateDegS = 200.0f;
-//自动升降和自动合爪都用 20° 作为目标沿运动方向领先实测位置的阈值。
+constexpr float kLiftMaxRateDegS = 720.0f;
+//自动升降单独使用的目标领先上限（720 °/s ÷ 位置环 kp 20 = 36°，留余量取 50°）
+constexpr float kLiftMaxLeadDeg = 50.0f;
+//自动合爪等其他轴用 20° 作为目标沿运动方向领先实测位置的阈值。
 constexpr float kMaxLeadDeg = 20.0f;
 //升降的到位容差为 5°
 constexpr float kLiftToleranceDeg = 5.0f;
@@ -207,7 +209,7 @@ constexpr unsigned validate(const Stage *stages, unsigned count) {
             if (m.unit == Unit::Tail) {
                 if (used & tailGrip) return 0;
                 if (m.op == Op::GripTo) {
-                    if (!(m.deg >= tail_grip::closed && m.deg <= tail_grip::open)) return 0;
+                    if (!(m.deg >= tail_grip::open && m.deg <= tail_grip::closed)) return 0;
                 } else if (m.op != Op::Open && m.op != Op::Close) return 0;
                 used |= tailGrip;
                 continue;
@@ -435,7 +437,7 @@ void ClawControl::advanceSequence(const pub_claw_state &feedback, float dt_s, ui
             const auto state = feedback.tail.grip_hold_state;
             if (m.op == Op::GripTo && state != GripHoldState::TRACKING) valid = false;
             if (m.op == Op::Close && (state == GripHoldState::RELEASE_REQUIRED ||
-                feedback.tail.grip_deg <= tail_grip::closed)) valid = false;
+                feedback.tail.grip_deg >= tail_grip::closed)) valid = false;
             continue;
         }
         if (m.op == Op::GripTo && (m.unit == Unit::Outer || m.unit == Unit::Inner) &&
@@ -516,7 +518,7 @@ bool ClawControl::runMove(claw::Move m, const pub_claw_state &feedback, float dt
             return true;
         }
         const float end = m.op == Op::Close ? tail_grip::closed : m.op == Op::Open ? tail_grip::open : m.deg;
-        cmd.grip_deg = nextRampTarget(cmd.grip_deg, actual, end, kGripStickSpeedDegS, kMaxLeadDeg, dt_s);
+        cmd.grip_deg = nextRampTarget(cmd.grip_deg, actual, end, tail_grip::speed_deg_s, kMaxLeadDeg, dt_s);
         return !wait_for_hold && feedback.tail.grip_hold_state == GripHoldState::TRACKING &&
                cmd.grip_deg == end && reached(actual, end, kAngleToleranceDeg);
     }
@@ -526,7 +528,7 @@ bool ClawControl::runMove(claw::Move m, const pub_claw_state &feedback, float dt
     auto &profile = m.unit == Unit::Outer ? command_.outer_profile : command_.inner_profile;
     switch (m.op) {
     case Op::Rise:
-        c.rise_deg = nextRampTarget(c.rise_deg, f.rise_deg, m.deg, kLiftMaxRateDegS, kMaxLeadDeg, dt_s);
+        c.rise_deg = nextRampTarget(c.rise_deg, f.rise_deg, m.deg, kLiftMaxRateDegS, kLiftMaxLeadDeg, dt_s);
         return c.rise_deg == m.deg && reached(f.rise_deg, m.deg, kLiftToleranceDeg);
     case Op::Rotate:
         c.rotate_deg = m.unit == Unit::Middle
@@ -829,7 +831,7 @@ void ClawControl::updateManual(const pub_rc_data &rc, const pub_claw_state &feed
         auto &middle = command_.middle;
         if (rc.swC == RC_3_Pos_SW_State_t::MIDDLE && rc.swD == RC_2_Pos_SW_State_t::UP &&
             feedback.tail.grip_ready) {
-            const float speed = stickSpeed(rc.joyLHori, kGripStickSpeedDegS);
+            const float speed = stickSpeed(rc.joyLHori, tail_grip::speed_deg_s);
             if (speed == 0.0f) tail_centered_ = true;
             if (tail_centered_ && speed != 0.0f) {
                 auto &cmd = command_.tail;
@@ -840,7 +842,7 @@ void ClawControl::updateManual(const pub_rc_data &rc, const pub_claw_state &feed
                     // Reverse from the measured position, discarding the previous position lead.
                     if (cmd.intent != intent) cmd.grip_deg = actual.grip_deg;
                     cmd.intent = intent;
-                    moveMiddleAxis(true, actual.grip_deg, cmd.grip_active, cmd.grip_deg, speed * dt_s);
+                    moveMiddleAxis(true, actual.grip_deg, cmd.grip_active, cmd.grip_deg, -speed * dt_s);
                     cmd.grip_deg = tail_grip::limit(cmd.grip_deg);
                 }
             }

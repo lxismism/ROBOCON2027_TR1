@@ -27,7 +27,7 @@ extern C620Motor rise2_motor;
 extern HtdwMotor rotate2_motor;
 extern EL05Motor grip2_motor;
 
-extern C620Motor tail_grip_motor;
+extern EL05Motor tail_grip_motor;
 extern C620Motor middle_rise_motor;
 extern C610Motor middle_rotate_motor;
 extern DM4310Motor middle_grip_motor;
@@ -57,16 +57,16 @@ ClawUnitCmd getMiddleClawCommand() {
 //位置模式的控制参数
 static constexpr float kRotateKp           = 16.0f;
 static constexpr float kRotateKd           = 1.0f;
-static constexpr float kGripKp             = 5.0f;
-static constexpr float kGripKd             = 0.5f;
+static constexpr float kGripKp             = 10.0f;
+static constexpr float kGripKd             = 0.8f;
 
 static constexpr float kRotate2Kp          = 16.0f;
 static constexpr float kRotate2Kd          = 1.0f;
-static constexpr float kGrip2Kp            = 5.0f;
-static constexpr float kGrip2Kd            = 0.5f;
+static constexpr float kGrip2Kp            = 10.0f;
+static constexpr float kGrip2Kd            = 0.8f;
 
 static constexpr bool kUseRotatePositionMode         = true;
-static constexpr float kRotatePositionSpeedLimitDegS = 45.0f;
+static constexpr float kRotatePositionSpeedLimitDegS = 360.0f;
 static constexpr float kRotatePositionTorqueLimitNm  = 4.0f;
 static_assert(sizeof(pub_claw_state) <= TOPICS_MAX_MESSAGE_SIZE);
 static_assert(sizeof(pub_claw_cmd) <= TOPICS_MAX_MESSAGE_SIZE);
@@ -216,7 +216,8 @@ void clawTask(void *argument) {
         middle.rise_deg = middle_rise_motor.getSumDeg();
         middle.rotate_deg = middle_rotate_motor.getSumDeg();
         middle.grip_deg = middle_grip_motor.getSumDeg();
-        tail.grip_ready = tail_grip_motor.getLastRxTick() != 0U && !tail_grip_motor.isOffline();
+        tail.grip_ready = tail_grip_motor.getLastRxTick() != 0U && !tail_grip_motor.isOffline() &&
+                          tail_grip_motor.isEnabled() && tail_grip_motor.getFaultState() == 0U;
         tail.grip_deg = tail_grip_motor.getSumDeg();
         taskEXIT_CRITICAL();
 

@@ -73,6 +73,8 @@ struct pub_imu_data{
   float roll_deg;   // 滚转角
   float pitch_deg; // 俯仰角
   float yaw_deg;  // 偏航角，绕Z轴旋转，范围 -π ~ +π
+  float yaw_rate_dps; // 相邻yaw帧差分+低通得到的角速度 deg/s
+  uint32_t seq;       // 每收到一帧0x53角度帧递增，用于判新帧/新鲜度
 };
 
 struct pub_rc_data{
