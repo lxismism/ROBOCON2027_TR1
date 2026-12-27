@@ -171,3 +171,13 @@ struct pub_chassis_path_state{
 struct pub_kfs_status{
   uint8_t status;
 };
+
+// 上位机下发的底盘车体坐标系速度指令（ID = 0x06）
+struct pub_host_vel_cmd{
+  float vx;            // 车体向右速度，右为正，单位 m/s
+  float vy;            // 车体向前速度，前为正，单位 m/s
+  float wz;            // 绕 Z 轴角速度，逆时针为正，单位 deg/s
+  uint32_t stamp_ms;   // 上位机毫秒时间戳
+  uint32_t seq;        // 递增序号（用于丢包/刷新检测）
+  uint32_t rx_tick_ms; // 下位机收到该帧时的本地 HAL_GetTick()（用于断流超时保护）
+};

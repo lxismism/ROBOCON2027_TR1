@@ -207,22 +207,49 @@ static void on_usb_kfs_status(const uint8_t *data, uint8_t len, void *){
     (void) kfs_status_pub.Publish(pub_kfs_status{data[0]});
 }
 
+// 上位机下发车体速度指令（ID = 0x06）
+HostVelCmd host_vel_cmd_data{};
+volatile uint32_t host_vel_cmd_frame_ok{}; // 收到有效 0x06 帧计数（对比 seq 可看丢包）
+static TypedTopicPublisher<pub_host_vel_cmd> host_vel_cmd_pub("host_vel_cmd");
+static void on_usb_host_vel_cmd(const uint8_t *data, uint8_t len, void *){
+    if (data == nullptr || len != HostVelCmd::len) {
+        return;
+    }
+    HostVelCmd parsed{};
+    HostVelCmd::unpack(data, parsed);
+    host_vel_cmd_data = parsed;
+    (void)host_vel_cmd_pub.Publish(pub_host_vel_cmd{
+        parsed.vx, parsed.vy, parsed.wz, parsed.stamp_ms, parsed.seq, HAL_GetTick()
+    });
+    host_vel_cmd_frame_ok++;
+}
+
 static bool usbConfigured() {
     return hUsbDeviceHS.dev_state == USBD_STATE_CONFIGURED &&
            hUsbDeviceHS.pClassData != nullptr;
 }
 
-//通用空帧发送
-uint8_t queue_empty_host_frame(uint8_t id) {
-    uint8_t frame[8]{};
-    const size_t size = host_comm.buildFrame(
-        frame, sizeof(frame), id, nullptr, 0U);
+// 通用带载荷帧发送（下位机 -> 上位机）
+uint8_t queue_host_frame(uint8_t id, const uint8_t *data, uint8_t len) {
+    if (len > 0U && data == nullptr) {
+        return 0U;
+    }
+    uint8_t frame[72]{}; // 8 字节协议头尾校验 + 最大 64 字节载荷
+    const size_t size = host_comm.buildFrame(frame, sizeof(frame), id, data, len);
+    if (size == 0U) {
+        return 0U;
+    }
 
     taskENTER_CRITICAL();
-    const bool queued = size != 0U && usbConfigured() &&
+    const bool queued = usbConfigured() &&
                         UsbPort::Instance().WriteAsync(frame, static_cast<uint16_t>(size));
     taskEXIT_CRITICAL();
     return queued ? 1U : 0U;
+}
+
+// 通用空帧发送
+uint8_t queue_empty_host_frame(uint8_t id) {
+    return queue_host_frame(id, nullptr, 0U);
 }
 /*--------------------------------------usb------------------------------------------*/
 
@@ -327,6 +354,11 @@ uint8_t comServiceInit(){
                                kfs_status::reply_len,
                                on_usb_kfs_status, nullptr)) {
     Error_Handler();
+    }
+    if (!host_comm.registerMessage(HostVelCmd::id,
+                                   HostVelCmd::len,
+                                   on_usb_host_vel_cmd, nullptr)) {
+        Error_Handler();
     }
 
     ws2812_strip1.init();
