@@ -166,8 +166,31 @@ struct pub_claw_state{
 
 struct pub_chassis_path_state{
   bool done;
+  uint8_t fault;   // 底盘 PathFault 位掩码（bit0~4: 几何/雷达/轮速/IMU/电机，0=正常）
+  float progress;  // 当前路径弧长进度 [0.0f, 1.0f]
 };
 //天空方块的状态
 struct pub_kfs_status{
   uint8_t status;
+};
+
+// 整车灯带显示模式（由 controlTask 统一归类，低优先级任务渲染）
+enum class RobotLedMode : uint8_t {
+  RC_OFFLINE = 0,       // 遥控器掉线
+  MANUAL,               // 手动模式（swD = UP）
+  AUTO_READY,           // 自动就绪（READY，等按 swE 发车）
+  AUTO_PATH_RUNNING,    // 自动路径跟踪中
+  AUTO_PATH_FAULT,      // 底盘路径故障锁停（path_fault != 0）
+  AUTO_WAIT_FINE_TUNE,  // 路径已到位，进入摇杆微调，等按 swE 进下一步
+  AUTO_CLAW_RUNNING,    // 夹爪自动动作执行中
+  AUTO_WAIT_CONFIRM,    // 夹爪已完成（或当前屏蔽夹爪），等按 swE 进下一步
+  AUTO_FINISHED,        // 整套自动流程完成
+  AUTO_FAULT,           // 全局状态机故障
+};
+
+struct pub_robot_led_state{
+  RobotLedMode mode;
+  uint8_t path_fault;   // 底盘 PathFault 位掩码（bit0~4: 几何/雷达/轮速/IMU/电机）
+  uint8_t step_index;   // 当前 GlobalState 序号（0 ~ 19）
+  float path_progress;  // 当前路径弧长进度 [0.0f, 1.0f]
 };

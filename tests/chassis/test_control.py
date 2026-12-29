@@ -135,6 +135,13 @@ static void testPathYaw(){
     vx = vy = motion::kMaxChassisSpeed;
     v = motion::limitTranslation(vx, vy, 1, 0, motion::kMaxChassisSpeed);
     assert(std::hypot(vx, vy) <= motion::kMaxChassisSpeed + 1e-5f && v == vx);
+    // 总限速饱和时必须优先保留横向纠偏，只压缩沿轨分量。
+    vx = motion::kMaxChassisSpeed;
+    vy = 0.8f;
+    v = motion::limitTranslation(vx, vy, 1, 0, motion::kMaxChassisSpeed);
+    assert(std::abs(vy - 0.8f) < 1e-5f);
+    assert(std::abs(vx - std::sqrt(motion::kMaxChassisSpeed * motion::kMaxChassisSpeed - 0.64f)) < 1e-4f);
+    assert(std::abs(v - vx) < 1e-5f);
     float rate = 0;
     for(int i = 0; i < 1000; ++i){
         float next = motion::limitYawRate(i < 400 ? -300 : 300, rate, .001f, 180, 720);

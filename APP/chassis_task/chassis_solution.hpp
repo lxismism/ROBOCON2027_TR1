@@ -64,6 +64,38 @@ struct ChassisTwist{
     float deg_omega;
 };
 
+// 供 Ozone 实时观测光电门与找零状态（在 Watched Data 中直接添加 g_homing_dbg 展开查看）
+struct HomingWheelDbg {
+    uint8_t ready;           // 1=本轮找零完成
+    uint8_t dir_online;      // 1=舵向 C620 在线
+    uint8_t homing_state;    // 0=Find1, 1=Find2, 2=Find3, 3=Check, 4=Finish
+    uint8_t raw_pin;         // 实时 GPIO 电平（0=低电平/遮挡，1=高电平/未遮挡）
+    uint8_t blocked;         // PhotoGate::isBlocked()（1=遮挡，0=未遮挡）
+    uint32_t raw_edge_cnt;   // 实时引脚电平跳变总次数（不依赖电机在线，手转舵轮可测光电门好坏）
+    uint32_t rising_cnt;     // homing() 捕获的遮挡上升沿次数
+    uint32_t falling_cnt;    // homing() 捕获的离开下降沿次数
+    uint32_t check_fail_cnt; // Check 校验失败（偏差>=5°）回退次数
+    float motor_sum_deg;     // 舵向电机当前累计角 (°)
+    float ramp_deg;          // 找零斜坡目标角 (°)
+    float first_zero;        // 第 1 次原始零点
+    float second_zero;       // 第 2 次原始零点
+    float third_zero;        // 第 3 次原始零点
+    float first_off;         // Wrap 到 [-180,180) 后的第 1 次偏置
+    float second_off;        // Wrap 到 [-180,180) 后的第 2 次偏置
+    float third_off;         // Wrap 到 [-180,180) 后的第 3 次偏置
+    float deg_offset;        // 最终锁定的零点偏置 (°)
+};
+
+struct HomingDbg {
+    uint32_t tick_ms;        // 刷新时间戳（确认数据在实时更新）
+    uint8_t all_ready;       // 1=四轮全部找零完成
+    uint8_t ready_mask;      // bit0~3 对应 0~3 号轮完成状态（0x0F=全完成）
+    uint8_t blocked_mask;    // bit0~3 对应 0~3 号光电门实时遮挡状态（低电平=1）
+    HomingWheelDbg wheel[kWheelNum]; // 0=PD14(右上) 1=PD15(左上) 2=PF8(左下) 3=PF9(右下)
+};
+
+extern "C" volatile HomingDbg g_homing_dbg;
+
 class SteerWheel{
 public:
     SteerWheel() = default;
@@ -87,6 +119,7 @@ public:
     void setVelocity(Velocity_t target);
     void stop(void);                 // 原地保持：舵轮锁住当前角度，驱动轮零速
     void homing(void);
+    void fillHomingDebug(volatile HomingWheelDbg &out);
     bool IsReady(void) { return hashoming_; }
     Velocity_t getVelocity(){ return current_velocity_; }
     bool directionOnline() const{ return !dirmotor_->isOffline(); }
@@ -135,6 +168,13 @@ private:
 
     HomingState homing_state_{};
     bool hashoming_{false};
+    uint8_t raw_pin_inited_{0U};
+    uint8_t last_raw_pin_{1U};
+    uint32_t raw_edge_cnt_{0U};
+    uint32_t rising_cnt_{0U};
+    uint32_t falling_cnt_{0U};
+    uint32_t check_fail_cnt_{0U};
+    float last_check_off_[3]{};
 /*------------------------------homing----------------------------*/
 
     Velocity_t current_velocity_{};
@@ -188,6 +228,8 @@ public:
             steerwheels_[i].homing();
         }
     }
+
+    void updateHomingDebug(void);
 
     bool HasHoming(void){
 

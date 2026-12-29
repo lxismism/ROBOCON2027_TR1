@@ -76,7 +76,7 @@ public:
     void clear();
 
     /**
-     * @brief 将当前像素缓冲编码为完整 PWM 帧并启动 Normal DMA 非阻塞发送（含 2.5 us 前导低电平与 300 us 复位低电平）
+     * @brief 将当前像素缓冲编码为完整 PWM 帧并启动 Normal DMA 非阻塞发送（含 5 us 前导低电平与 300 us 复位低电平）
      * @return true  成功启动本次 DMA 发送（发送完成前 isBusy() 返回 true）
      * @return false 未成功发送（未调用 init()、灯珠数为 0、上一帧尚未发完 busy_==true，或 HAL 启动失败）
      */

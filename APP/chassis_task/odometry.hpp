@@ -7,18 +7,18 @@ namespace motion {
 
 // 自适应 KF 与滑移检测参数。
 // TR1_STUDIO_BEGIN:kf_params
-TR1_PARAM float kInitPosVar = 0.0001f;          // 初始位置方差 (m²)
-TR1_PARAM float kInitVelVar = 0.25f;            // 初始速度方差 (m²/s²)
-TR1_PARAM float kProcessNoiseQ = 0.6f;          // 过程噪声谱密度 q (m²/s³)
-TR1_PARAM float kRadarVar = 0.000064f;          // 雷达位置观测方差 (m²)
-TR1_PARAM float kRadarNisGate = 36.0f;          // 雷达新息拒收门限
-TR1_PARAM float kWheelBaseVar = 0.01f;          // 轮速基础观测方差 (m²/s²)
-TR1_PARAM float kWheelNisRef = 9.21f;           // 轮速新息参考门限
-TR1_PARAM float kResidualRefSq = 0.04f;         // 单轮残差平方参考值 (m²/s²)
-TR1_PARAM float kSlipMismatchRefSq = 0.09f;     // 位移一致性偏差平方参考值 (m²/s²)
-TR1_PARAM float kMaxInflation = 400.0f;         // 轮速方差最大放大倍数
-TR1_PARAM float kInflationDecay = 0.93f;        // 轮速可信度恢复衰减系数
-TR1_PARAM float kWheelResidualHuber = 0.12f;    // 单轮加权最小二乘降权门槛 (m/s)
+TR1_PARAM float kInitPosVar = 0.0001f;         // 初始位置方差 (m²)
+TR1_PARAM float kInitVelVar = 0.25f;           // 初始速度方差 (m²/s²)
+TR1_PARAM float kProcessNoiseQ = 0.6f;         // 过程噪声谱密度 q (m²/s³)
+TR1_PARAM float kRadarVar = 0.000064f;         // 雷达位置观测方差 (m²)
+TR1_PARAM float kRadarNisGate = 36.0f;         // 雷达新息拒收门限
+TR1_PARAM float kWheelBaseVar = 0.01f;         // 轮速基础观测方差 (m²/s²)
+TR1_PARAM float kWheelNisRef = 9.21f;          // 轮速新息参考门限
+TR1_PARAM float kResidualRefSq = 0.04f;        // 单轮残差平方参考值 (m²/s²)
+TR1_PARAM float kSlipMismatchRefSq = 0.09f;    // 位移一致性偏差平方参考值 (m²/s²)
+TR1_PARAM float kMaxInflation = 400.0f;        // 轮速方差最大放大倍数
+TR1_PARAM float kInflationDecay = 0.93f;       // 轮速可信度恢复衰减系数
+TR1_PARAM float kWheelResidualHuber = 0.12f;   // 单轮加权最小二乘降权门槛 (m/s)
 // TR1_STUDIO_END:kf_params
 
 // 世界系 X、Y 分轴估计。p、v 为位置和速度，pp、pv、vv 为协方差，q 的单位为 m²/s³。

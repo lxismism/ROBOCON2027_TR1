@@ -16,7 +16,7 @@ namespace motion {
 TR1_PARAM float kMaxChassisSpeed = 1.6f;
 TR1_PARAM float kMaxWheelSpeed = 3.0f;
 TR1_PARAM float kMaxAccel = 3.0f;
-TR1_PARAM float kBrakeAccel = 1.8f;
+TR1_PARAM float kBrakeAccel = 1.6f;
 TR1_PARAM float kMaxJerk = 60.0f;
 TR1_PARAM float kMaxSteerRate = 7.0f;
 TR1_PARAM float kMaxSteerAccel = 48.0f;

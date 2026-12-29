@@ -50,6 +50,7 @@ static TypedTopicPublisher<pub_claw_cmd> claw_cmd_pub("claw_cmd");
 static ClawControl claw_control{};
 static TypedTopicSubscriber<pub_claw_state> claw_state_sub("claw_state", 8U);
 static pub_claw_state claw_state_msg{};
+static TypedTopicPublisher<pub_robot_led_state> robot_led_state_pub("robot_led_state");
 
 uint32_t dwt_cnt{};
 uint32_t rc_dwt_cnt{};        //记录上一次收到遥控器帧的时刻
@@ -162,10 +163,78 @@ bool PathMoveStep(ChassisPathId path_id);
 //为了避免冗长，这个专门用来让这个任务知晓各个机构的姿态
 void TrygetPoses();
 
+static bool isMoveState(GlobalState s) {
+    switch (s) {
+        case GlobalState::MOVE_TO_SKY_AREA:
+        case GlobalState::MOVE_TO_CHANGE_AREA_1:
+        case GlobalState::MOVE_TO_GROUND_AREA_1:
+        case GlobalState::MOVE_TO_CHANGE_AREA_2:
+        case GlobalState::MOVE_TO_GROUND_AREA_2:
+        case GlobalState::MOVE_TO_CHANGE_AREA_3:
+        case GlobalState::MOVE_TO_BALL:
+        case GlobalState::MOVE_TO_CHANGE_AREA_4:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static pub_robot_led_state buildRobotLedState() {
+    pub_robot_led_state out{};
+    out.step_index = static_cast<uint8_t>(global_state);
+
+    if (!rc_data_msg.online) {
+        out.mode = RobotLedMode::RC_OFFLINE;
+        return out;
+    }
+    if (control_mode != ControlMode::AUTOMATIC) {
+        out.mode = RobotLedMode::MANUAL;
+        return out;
+    }
+    if (global_state == GlobalState::FAULT) {
+        out.mode = RobotLedMode::AUTO_FAULT;
+        return out;
+    }
+    if (global_state == GlobalState::FINISHED) {
+        out.mode = RobotLedMode::AUTO_FINISHED;
+        return out;
+    }
+    if (global_state == GlobalState::READY) {
+        out.mode = (kClawEnable && claw_control.isBusy())
+                       ? RobotLedMode::AUTO_CLAW_RUNNING
+                       : RobotLedMode::AUTO_READY;
+        return out;
+    }
+    if (isMoveState(global_state)) {
+        if (fine_tune_latch) {
+            out.mode = RobotLedMode::AUTO_WAIT_FINE_TUNE;
+            out.path_progress = 1.0f;
+        } else if (path_armed && chassis_path_state_msg.fault != 0U) {
+            out.mode = RobotLedMode::AUTO_PATH_FAULT;
+            out.path_fault = chassis_path_state_msg.fault;
+            out.path_progress = chassis_path_state_msg.progress;
+        } else if (path_armed && chassis_path_state_msg.done && kClawEnable && claw_control.isBusy()) {
+            out.mode = RobotLedMode::AUTO_CLAW_RUNNING;
+            out.path_progress = 1.0f;
+        } else {
+            out.mode = RobotLedMode::AUTO_PATH_RUNNING;
+            out.path_progress = path_armed ? chassis_path_state_msg.progress : 0.0f;
+        }
+        return out;
+    }
+    out.mode = (kClawEnable && claw_control.isBusy())
+                   ? RobotLedMode::AUTO_CLAW_RUNNING
+                   : RobotLedMode::AUTO_WAIT_CONFIRM;
+    return out;
+}
+
 void controlTask(void *argument){
 
     TickType_t current = xTaskGetTickCount();
     bool feedback_valid = false;
+    pub_robot_led_state last_led_state{};
+    bool led_state_published = false;
+    uint32_t last_led_pub_ms = 0U;
 
     for(;;){
 
@@ -209,6 +278,19 @@ void controlTask(void *argument){
         // 相同目标也按原周期发布。反馈断流时立即发一次失效后的命令。
         if (publish || feedback_lost) {
             claw_cmd_pub.Publish(claw_control.command());
+        }
+
+        // 状态变化立即推送，稳态下 20 Hz 同步路径进度给灯带渲染任务
+        const pub_robot_led_state led_state = buildRobotLedState();
+        const bool led_changed = !led_state_published ||
+                                 led_state.mode != last_led_state.mode ||
+                                 led_state.path_fault != last_led_state.path_fault ||
+                                 led_state.step_index != last_led_state.step_index;
+        if (led_changed || now_ms - last_led_pub_ms >= 50U) {
+            (void)robot_led_state_pub.Publish(led_state);
+            last_led_state = led_state;
+            led_state_published = true;
+            last_led_pub_ms = now_ms;
         }
 
         vTaskDelayUntil(&current, 1);
@@ -278,6 +360,8 @@ void GlobalProcess(float dt){
         global_state = GlobalState::READY;
         fine_tune_latch = false;
         path_armed = false;
+        chassis_path_state_msg.fault = 0U;
+        chassis_path_state_msg.progress = 0.0f;
         chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;  // 防止一进手动就转向 0°
     }
 
@@ -656,7 +740,7 @@ bool PathMoveStep(ChassisPathId path_id){
 
 void TrygetPoses(){
     (void)vision_pose_sub.TryGet(&vision_pose_msg);
-    (void)chassis_path_state_sub.TryGet(&chassis_path_state_msg);
+    while(chassis_path_state_sub.TryGet(&chassis_path_state_msg)){}
 }
 
 void nextStep(){
@@ -667,6 +751,8 @@ void nextStep(){
 
     fine_tune_latch = false;
     path_armed = false;
+    chassis_path_state_msg.fault = 0U;
+    chassis_path_state_msg.progress = 0.0f;
 
     global_state = static_cast<GlobalState>(
         static_cast<uint8_t>(global_state) + 1U);

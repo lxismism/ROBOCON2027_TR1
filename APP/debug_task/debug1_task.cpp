@@ -36,6 +36,7 @@
 #include "UsbPort.hpp"
 #include "UsbPortC.h"
 #include "ws2812.hpp"
+#include "led_indicator.hpp"
 
 osThreadId_t Debug1_TaskHandle;
 
@@ -45,30 +46,33 @@ static pub_imu_data imu_data{};
 static TypedTopicSubscriber<pub_vision_pose> vision_pose_sub("vision_pose", 8U);
 static pub_vision_pose vision_pose_msg{};
 
+static TypedTopicSubscriber<pub_robot_led_state> robot_led_state_sub("robot_led_state", 8U);
+static pub_robot_led_state robot_led_state{};
+
 void debug1Task(void *argument)
 {
     (void)argument;
     TickType_t currentTime = xTaskGetTickCount();
     uint8_t led_div = 0U;
-    uint16_t hue = 0U;
 
     for(;;)
     {
         imu_data_sub.TryGet(&imu_data);
         vision_pose_sub.TryGet(&vision_pose_msg);
+        while (robot_led_state_sub.TryGet(&robot_led_state)) {}
 
-        // 20 ms（50 Hz）刷新两条彩虹灯带
+        // 20 ms（50 Hz）双灯带对称同步刷新整车状态灯
         if (++led_div >= 4U) {
             led_div = 0U;
+            const uint32_t now_ms = HAL_GetTick();
             if (!ws2812_strip1.isBusy()) {
-                ws2812_strip1.setRainbow(hue, 32U);
+                renderRobotLed(ws2812_strip1, robot_led_state, now_ms);
                 ws2812_strip1.show();
             }
             if (!ws2812_strip2.isBusy()) {
-                ws2812_strip2.setRainbow(hue, 32U, 255U, ws2812_strip1.count());
+                renderRobotLed(ws2812_strip2, robot_led_state, now_ms);
                 ws2812_strip2.show();
             }
-            hue = static_cast<uint16_t>((hue + 3U) % 360U);
         }
 
         vTaskDelayUntil(&currentTime, 5);

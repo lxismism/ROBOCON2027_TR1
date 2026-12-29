@@ -6,16 +6,16 @@ namespace motion {
 
 // 制动建立延迟、速度环响应时间与 MPC 权重参数，单位见各注释。
 // TR1_STUDIO_BEGIN:speed_plan_params
-TR1_PARAM float kBrakeDelay = 0.10f;            // 制动建立延迟 (s)
-TR1_PARAM float kSpeedResponseTime = 0.08f;     // 速度环响应时间 (s)
-TR1_PARAM float kBrakeOverrunMargin = 0.10f;    // 制动超限强制归零余量 (m)
-TR1_PARAM float kEnvelopeFeedDt = 0.06f;        // 包络前馈预测时间 (s)
-TR1_PARAM float kForwardFeedbackGain = 0.8f;    // 制动边界连续修正增益
-TR1_PARAM float kMpcOverWeight = 6.0f;          // MPC 超速代价权重
-TR1_PARAM float kMpcUnderWeight = 1.0f;         // MPC 欠速代价权重
-TR1_PARAM float kMpcAccelWeight = 0.0005f;      // MPC 加速度平滑权重
-TR1_PARAM float kMpcBrakeExcessWeight = 40.0f;  // MPC 制动不足惩罚权重
-TR1_PARAM float kMpcSpeedReward = 0.015f;       // MPC 速度激励权重
+TR1_PARAM float kBrakeDelay = 0.1f;            // 制动建立延迟 (s)
+TR1_PARAM float kSpeedResponseTime = 0.08f;    // 速度环响应时间 (s)
+TR1_PARAM float kBrakeOverrunMargin = 0.1f;    // 制动超限强制归零余量 (m)
+TR1_PARAM float kEnvelopeFeedDt = 0.06f;       // 包络前馈预测时间 (s)
+TR1_PARAM float kForwardFeedbackGain = 0.8f;   // 制动边界连续修正增益
+TR1_PARAM float kMpcOverWeight = 6.0f;         // MPC 超速代价权重
+TR1_PARAM float kMpcUnderWeight = 1.0f;        // MPC 欠速代价权重
+TR1_PARAM float kMpcAccelWeight = 0.0005f;     // MPC 加速度平滑权重
+TR1_PARAM float kMpcBrakeExcessWeight = 40.0f; // MPC 制动不足惩罚权重
+TR1_PARAM float kMpcSpeedReward = 0.015f;      // MPC 速度激励权重
 // TR1_STUDIO_END:speed_plan_params
 
 inline float stopDistance(float v){
@@ -87,17 +87,22 @@ struct YawWindow {
     }
 };
 
-// 只扣掉超出制动上限的沿轨分量，横向纠偏也计入平移总限速。
+// 先把沿轨分量压到制动上限内；合速度超总限速时优先保留横向纠偏，只削减沿轨分量。
 inline float limitTranslation(float &vx, float &vy, float tx, float ty, float limit){
-    float remove = std::max(0.0f, vx * tx + vy * ty - limit);
-    vx -= remove * tx;
-    vy -= remove * ty;
-    float speed = std::sqrt(vx * vx + vy * vy);
-    if(speed > kMaxChassisSpeed){
-        vx *= kMaxChassisSpeed / speed;
-        vy *= kMaxChassisSpeed / speed;
+    float along = vx * tx + vy * ty;
+    float lat = -vx * ty + vy * tx;
+    if(along > limit){
+        along = limit;
     }
-    return std::clamp(vx * tx + vy * ty, 0.0f, limit);
+    const float speed_sq = along * along + lat * lat;
+    if(speed_sq > kMaxChassisSpeed * kMaxChassisSpeed){
+        lat = std::clamp(lat, -kMaxChassisSpeed, kMaxChassisSpeed);
+        const float max_along = std::sqrt(std::max(0.0f, kMaxChassisSpeed * kMaxChassisSpeed - lat * lat));
+        along = std::clamp(along, -max_along, max_along);
+    }
+    vx = along * tx - lat * ty;
+    vy = along * ty + lat * tx;
+    return std::clamp(along, 0.0f, limit);
 }
 
 inline float limitYawRate(float requested, float previous, float dt, float max_rate, float max_accel){

@@ -4,6 +4,10 @@
 static constexpr float kMaxDt = 0.02f;
 static constexpr float kHomeBecauseOfRest = 0.2f;
 
+extern "C" {
+volatile HomingDbg g_homing_dbg{};
+}
+
 void SteerWheel::setVelocity(Velocity_t target){
     float diff = target.dir_deg - current_velocity_.dir_deg;
     if(std::fabs(diff) > 270.0f){
@@ -36,6 +40,11 @@ void SteerWheel::homing(void){
     ramp_deg_homing_ += (map_[homing_way_] * deg_homing_speed_);
     dirmotor_->setDegWithSpeed(ramp_deg_homing_, dirmotor_->kMaxDegSpeed);
     photogate_->update();
+    if(photogate_->hasRisingEdge()){
+        ++rising_cnt_;
+    } else if(photogate_->hasFallingEdge()){
+        ++falling_cnt_;
+    }
     
     switch (homing_state_) {
         case HomingState::Find_First_Zero :{
@@ -86,12 +95,16 @@ void SteerWheel::homing(void){
             const float first_offset_ = math_utils::WrapAngle(first_zero_, -180.0f, 180.0f);
             const float second_offset_ = math_utils::WrapAngle(second_zero_, -180.0f, 180.0f);
             const float third_offset_ = math_utils::WrapAngle(third_zero_, -180.0f, 180.0f);
+            last_check_off_[0] = first_offset_;
+            last_check_off_[1] = second_offset_;
+            last_check_off_[2] = third_offset_;
 
             if(std::fabs(first_offset_ - second_offset_) < 5.0f &&
                 std::fabs(second_offset_ - third_offset_) < 5.0f){
                 deg_offset_ = (first_offset_ + second_offset_ + third_offset_) / 3.0f;
                 homing_state_ = HomingState::Finish;
             } else {
+                ++check_fail_cnt_;
                 homing_state_ = HomingState::Find_First_Zero;
             }
         }; break;
@@ -102,6 +115,54 @@ void SteerWheel::homing(void){
 
     }
     
+}
+
+void SteerWheel::fillHomingDebug(volatile HomingWheelDbg &out){
+    const uint8_t raw = photogate_->readRawPin();
+    if(!raw_pin_inited_){
+        last_raw_pin_ = raw;
+        raw_pin_inited_ = 1U;
+    } else if(raw != last_raw_pin_){
+        ++raw_edge_cnt_;
+        last_raw_pin_ = raw;
+    }
+
+    out.ready = hashoming_ ? 1U : 0U;
+    out.dir_online = directionOnline() ? 1U : 0U;
+    out.homing_state = static_cast<uint8_t>(homing_state_);
+    out.raw_pin = raw;
+    out.blocked = photogate_->isBlocked() ? 1U : 0U;
+    out.raw_edge_cnt = raw_edge_cnt_;
+    out.rising_cnt = rising_cnt_;
+    out.falling_cnt = falling_cnt_;
+    out.check_fail_cnt = check_fail_cnt_;
+    out.motor_sum_deg = dirmotor_->getSumDeg();
+    out.ramp_deg = ramp_deg_homing_;
+    out.first_zero = first_zero_;
+    out.second_zero = second_zero_;
+    out.third_zero = third_zero_;
+    out.first_off = last_check_off_[0];
+    out.second_off = last_check_off_[1];
+    out.third_off = last_check_off_[2];
+    out.deg_offset = deg_offset_;
+}
+
+void SteerChassis::updateHomingDebug(void){
+    uint8_t ready_mask = 0U;
+    uint8_t blocked_mask = 0U;
+    for(uint8_t i = 0; i < kWheelNum; ++i){
+        steerwheels_[i].fillHomingDebug(g_homing_dbg.wheel[i]);
+        if(g_homing_dbg.wheel[i].ready){
+            ready_mask |= static_cast<uint8_t>(1U << i);
+        }
+        if(g_homing_dbg.wheel[i].raw_pin == 0U){
+            blocked_mask |= static_cast<uint8_t>(1U << i);
+        }
+    }
+    g_homing_dbg.ready_mask = ready_mask;
+    g_homing_dbg.blocked_mask = blocked_mask;
+    g_homing_dbg.all_ready = (ready_mask == 0x0FU) ? 1U : 0U;
+    g_homing_dbg.tick_ms = HAL_GetTick();
 }
 
 void SteerChassis::run(const ChassisTwist &twist){

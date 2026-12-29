@@ -9,9 +9,9 @@
 
 namespace {
 
-constexpr uint16_t kLeadingLowSlots = 2U;    // 2.5 us 前导低电平，避免首周期畸变
+constexpr uint16_t kLeadingLowSlots = 4U;    // 5 us 前导低电平，避免首周期畸变
 constexpr uint16_t kResetSlots = 240U;       // 300 us 尾部复位低电平（>280 us）
-// 2 + 150*24 + 240 = 3842，向上对齐到 16 个 uint16_t（32 字节 Cache Line 对齐）
+// 4 + 150*24 + 240 = 3844，向上对齐到 16 个 uint16_t（32 字节 Cache Line 对齐）
 constexpr size_t kFrameBufSlots = ((kLeadingLowSlots + Ws2812::MAX_COUNT * 24U + kResetSlots + 15U) / 16U) * 16U;
 
 // 位于 RAM_D2（.dma_buffer，32 字节对齐）：3 * 3856 * 2 = 23136 B（RAM_D2 共 32 KB）
@@ -27,6 +27,38 @@ HAL_TIM_ActiveChannel channelToActive(uint32_t channel)
         case TIM_CHANNEL_4: return HAL_TIM_ACTIVE_CHANNEL_4;
         default: return HAL_TIM_ACTIVE_CHANNEL_CLEARED;
     }
+}
+
+uint32_t channelToDmaCc(uint32_t channel)
+{
+    switch (channel) {
+        case TIM_CHANNEL_1: return TIM_DMA_CC1;
+        case TIM_CHANNEL_2: return TIM_DMA_CC2;
+        case TIM_CHANNEL_3: return TIM_DMA_CC3;
+        case TIM_CHANNEL_4: return TIM_DMA_CC4;
+        default: return 0U;
+    }
+}
+
+uint16_t channelToDmaId(uint32_t channel)
+{
+    switch (channel) {
+        case TIM_CHANNEL_1: return TIM_DMA_ID_CC1;
+        case TIM_CHANNEL_2: return TIM_DMA_ID_CC2;
+        case TIM_CHANNEL_3: return TIM_DMA_ID_CC3;
+        case TIM_CHANNEL_4: return TIM_DMA_ID_CC4;
+        default: return 0U;
+    }
+}
+
+// 停计数并将 CCR=0、CNT=0 立即刷入影子寄存器；不关 CCxE/MOE，保持空闲推挽主动拉低
+void forceIdleLow(TIM_HandleTypeDef* htim, uint32_t channel)
+{
+    htim->Instance->CR1 &= ~TIM_CR1_CEN;
+    __HAL_TIM_SET_COMPARE(htim, channel, 0U);
+    __HAL_TIM_SET_COUNTER(htim, 0U);
+    htim->Instance->EGR = TIM_EGR_UG;
+    htim->Instance->SR = 0U;
 }
 
 void hsvToRgb(uint16_t hue, uint8_t sat, uint8_t val, uint8_t& r, uint8_t& g, uint8_t& b)
@@ -69,7 +101,7 @@ void Ws2812::init()
     }
 
     const uint32_t period = __HAL_TIM_GET_AUTORELOAD(htim_) + 1U;
-    t0h_ = static_cast<uint16_t>((period * 32U + 50U) / 100U);  // 0.40 us @ 800 kHz
+    t0h_ = static_cast<uint16_t>((period * 25U + 50U) / 100U);  // 0.31 us @ 800 kHz（兼容新老 WS2812B/V5）
     t1h_ = static_cast<uint16_t>((period * 64U + 50U) / 100U);  // 0.80 us @ 800 kHz
     if (t0h_ == 0U || t1h_ <= t0h_) {
         return;
@@ -89,7 +121,12 @@ void Ws2812::init()
     }
 
     __HAL_TIM_ENABLE_OCxPRELOAD(htim_, channel_);
-    __HAL_TIM_SET_COMPARE(htim_, channel_, 0U);
+    forceIdleLow(htim_, channel_);
+    // 上电常开通道输出与主输出（TIM15 的 BDTR.MOE），避免帧间退回高阻弱下拉及反复开关 MOE 引入毛刺
+    TIM_CCxChannelCmd(htim_->Instance, channel_, TIM_CCx_ENABLE);
+    if (IS_TIM_BREAK_INSTANCE(htim_->Instance)) {
+        __HAL_TIM_MOE_ENABLE(htim_);
+    }
 
     // STM32H723 的 RAM_D2（SRAM1/SRAM2）时钟复位默认关闭，访问 s_dma_pool 前需使能。
 #if defined(__HAL_RCC_D2SRAM1_CLK_ENABLE)
@@ -172,8 +209,8 @@ bool Ws2812::show()
         SCB_CleanDCache_by_Addr(reinterpret_cast<uint32_t*>(dma_buf_), static_cast<int32_t>(clean_bytes));
     }
 
-    // 2. 启动单次 Normal DMA 发送
-    __HAL_TIM_SET_COMPARE(htim_, channel_, 0U);
+    // 2. 启动单次 Normal DMA 发送（保持 CCxE/MOE 常开，从 CNT=0 干净起跑）
+    forceIdleLow(htim_, channel_);
     busy_ = true;
     __DMB();
 
@@ -189,8 +226,20 @@ void Ws2812::onComplete()
     if (!busy_) {
         return;
     }
-    (void)HAL_TIM_PWM_Stop_DMA(htim_, channel_);
-    __HAL_TIM_SET_COMPARE(htim_, channel_, 0U);
+
+    const uint32_t dma_cc = channelToDmaCc(channel_);
+    if (dma_cc != 0U) {
+        __HAL_TIM_DISABLE_DMA(htim_, dma_cc);
+    }
+
+    DMA_HandleTypeDef* hdma = htim_->hdma[channelToDmaId(channel_)];
+    if (hdma != nullptr && hdma->State == HAL_DMA_STATE_BUSY) {
+        (void)HAL_DMA_Abort_IT(hdma);
+    }
+
+    forceIdleLow(htim_, channel_);
+    TIM_CHANNEL_STATE_SET(htim_, channel_, HAL_TIM_CHANNEL_STATE_READY);
+    __DMB();
     busy_ = false;
 }
 

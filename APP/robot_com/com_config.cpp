@@ -57,7 +57,7 @@ std::array<PhotoGate*, kWheelNum> chassis_photogates
      &chassis_photogate3, &chassis_photogate4};
 
 Ws2812 ws2812_strip1(&htim15, TIM_CHANNEL_1, 57U);
-Ws2812 ws2812_strip2(&htim3, TIM_CHANNEL_2, Ws2812::MAX_COUNT);
+Ws2812 ws2812_strip2(&htim3, TIM_CHANNEL_2, 50U);
 /*-------------------------------------gpio----------------------------------------*/
 
 
