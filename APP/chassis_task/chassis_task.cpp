@@ -44,6 +44,9 @@ static pub_vision_pose vision_pose_msg{};
 static TypedTopicSubscriber<pub_chassis_cmd> chassis_cmd_sub("chassis_cmd", 8U);
 static pub_chassis_cmd chassis_cmd_msg{};
 
+static TypedTopicSubscriber<pub_host_vel_cmd> host_vel_cmd_sub("host_vel_cmd", 8U);
+static pub_host_vel_cmd host_vel_cmd_msg{};
+
 static TypedTopicSubscriber<pub_imu_data> imu_data_sub("imu_data", 8U);
 static pub_imu_data imu_data_msg{};
 static TypedTopicPublisher<pub_chassis_path_state> chassis_path_state_pub("chassis_path_state");
@@ -432,11 +435,54 @@ static float path_progress = 0.0f;              // 已走过的弧长，只进�
 
 /*-------------------------------------------------以上为 路径跟踪 参数---------------------------------------------------*/
 
+/*-----------------------------------------------以下为 上位机速度接管 参数-------------------------------------------------*/
+static constexpr float kHostVelMaxVx = 2.5f;         // 车体向右最大速度 m/s
+static constexpr float kHostVelMaxVy = 2.5f;         // 车体向前最大速度 m/s
+static constexpr float kHostVelMaxWz = 270.0f;       // 绕 Z 轴最大角速度 deg/s
+static constexpr uint32_t kHostVelTimeoutMs = 200U;  // 0x06 断流超时 ms
+
+enum class HostVelRejectReason : uint8_t {
+    NONE = 0,          // 正常下发速度
+    INACTIVE,          // 当前不在 HOST_VEL 模式
+    WAITING_NEW_FRAME, // 刚切入模式，等待新 0x06 帧到达
+    TIMEOUT,           // 距上一帧超过 kHostVelTimeoutMs
+};
+
+static bool host_vel_has_fresh_frame = false;
+
+// 调试观测（上位机车体速度接管状态，供 Ozone / DAPLink 读取；不参与控制）
+static volatile struct {
+    uint8_t active;      // 1 = 当前处于 HOST_VEL 模式
+    uint8_t valid;       // 1 = 本周期正常下发速度，0 = 已 stop() 锁轮
+    uint8_t reason;      // HostVelRejectReason
+    uint32_t rx_age_ms;  // 距最新有效帧的毫秒数
+    uint32_t seq;        // 最新帧 seq
+    float raw_vx;
+    float raw_vy;
+    float raw_wz;
+    float applied_vx;
+    float applied_vy;
+    float applied_wz;
+} dbg_host_vel{};
+
+static void resetHostVelState(){
+    host_vel_has_fresh_frame = false;
+    dbg_host_vel.active = 0U;
+    dbg_host_vel.valid = 0U;
+    dbg_host_vel.reason = static_cast<uint8_t>(HostVelRejectReason::INACTIVE);
+    dbg_host_vel.rx_age_ms = 0U;
+    dbg_host_vel.applied_vx = 0.0f;
+    dbg_host_vel.applied_vy = 0.0f;
+    dbg_host_vel.applied_wz = 0.0f;
+}
+/*-----------------------------------------------以上为 上位机速度接管 参数-------------------------------------------------*/
+
 
 void ChassisForAuto();
 void ChassisForManual();
 void ChassisForPathReady();       
 void ChassisForPathTracking();
+void ChassisForHostVel();
 void rebuildPath(uint8_t path_id);
 void rebuildYawWindow(void);
 
@@ -449,7 +495,8 @@ void chassisTask(void *argument){
     planner_yaw.init(kYawMaxAccel);
 
 
-    planner_path_speed.init(kPathJerk); 
+    planner_path_speed.init(kPathJerk);
+    resetHostVelState();
 
     vTaskDelayUntil(&current, 500);
     for(;;)
@@ -467,7 +514,7 @@ void chassisTask(void *argument){
             // chassis_FK_pose_pub.Publish(vision_pose_msg);
 
             (void) chassis_cmd_sub.TryGet(&chassis_cmd_msg);
-            // 进入跟踪的瞬间，重置进度和控制器状态-------------------------
+            // 模式切换边沿：重置对应控制器与接管状态-------------------------
             if(chassis_cmd_msg.cmd_type != last_cmd_type){
                 if(chassis_cmd_msg.cmd_type == ControlMode::PATH_TRACKING){
                     path_progress = 0.0f;
@@ -477,6 +524,14 @@ void chassisTask(void *argument){
                     planner_path_speed.reset();
                     rebuildPath(static_cast<uint8_t>(chassis_cmd_msg.path_id));
                     rebuildYawWindow();
+                } else if(chassis_cmd_msg.cmd_type == ControlMode::HOST_VEL){
+                    // 切入瞬间排空历史积压帧，防止执行切入前的残留速度
+                    pub_host_vel_cmd discard{};
+                    while(host_vel_cmd_sub.TryGet(&discard)){}
+                    host_vel_has_fresh_frame = false;
+                }
+                if(last_cmd_type == ControlMode::HOST_VEL){
+                    resetHostVelState();
                 }
                 last_cmd_type = chassis_cmd_msg.cmd_type;
             }
@@ -494,6 +549,9 @@ void chassisTask(void *argument){
                 } break;
                 case ControlMode::PATH_TRACKING :{
                     ChassisForPathTracking();
+                } break;
+                case ControlMode::HOST_VEL      :{
+                    ChassisForHostVel();
                 } break;
 
             }
@@ -551,6 +609,64 @@ void ChassisForManual(){
 void ChassisForPathReady(){
     if(chassis_cmd_msg.cmd_type != ControlMode::PATH_READY) return;
     SteerChassis_solver.stop();
+}
+
+void ChassisForHostVel(){
+    if(chassis_cmd_msg.cmd_type != ControlMode::HOST_VEL) return;
+
+    while(host_vel_cmd_sub.TryGet(&host_vel_cmd_msg)){
+        host_vel_has_fresh_frame = true;
+    }
+    // 先取帧再读 tick，避免高优先级 USB 任务抢占导致无符号减法下溢误判超时
+    const uint32_t now_ms = HAL_GetTick();
+
+    dbg_host_vel.active = 1U;
+
+    if(!host_vel_has_fresh_frame){
+        dbg_host_vel.valid = 0U;
+        dbg_host_vel.reason = static_cast<uint8_t>(HostVelRejectReason::WAITING_NEW_FRAME);
+        dbg_host_vel.rx_age_ms = 0U;
+        dbg_host_vel.applied_vx = 0.0f;
+        dbg_host_vel.applied_vy = 0.0f;
+        dbg_host_vel.applied_wz = 0.0f;
+        SteerChassis_solver.stop();
+        return;
+    }
+
+    const uint32_t age_ms = now_ms - host_vel_cmd_msg.rx_tick_ms;
+    dbg_host_vel.rx_age_ms = age_ms;
+    dbg_host_vel.seq = host_vel_cmd_msg.seq;
+    dbg_host_vel.raw_vx = host_vel_cmd_msg.vx;
+    dbg_host_vel.raw_vy = host_vel_cmd_msg.vy;
+    dbg_host_vel.raw_wz = host_vel_cmd_msg.wz;
+
+    if(age_ms > kHostVelTimeoutMs){
+        dbg_host_vel.valid = 0U;
+        dbg_host_vel.reason = static_cast<uint8_t>(HostVelRejectReason::TIMEOUT);
+        dbg_host_vel.applied_vx = 0.0f;
+        dbg_host_vel.applied_vy = 0.0f;
+        dbg_host_vel.applied_wz = 0.0f;
+        SteerChassis_solver.stop();
+        return;
+    }
+
+    // 入口 on_usb_host_vel_cmd 已校验有限数，此处只做硬安全限幅后直通车体逆解
+    ChassisTwist body_twist{
+        host_vel_cmd_msg.vx,
+        host_vel_cmd_msg.vy,
+        host_vel_cmd_msg.wz,
+    };
+    math_utils::Clamp(body_twist.vx, -kHostVelMaxVx, kHostVelMaxVx);
+    math_utils::Clamp(body_twist.vy, -kHostVelMaxVy, kHostVelMaxVy);
+    math_utils::Clamp(body_twist.deg_omega, -kHostVelMaxWz, kHostVelMaxWz);
+
+    dbg_host_vel.valid = 1U;
+    dbg_host_vel.reason = static_cast<uint8_t>(HostVelRejectReason::NONE);
+    dbg_host_vel.applied_vx = body_twist.vx;
+    dbg_host_vel.applied_vy = body_twist.vy;
+    dbg_host_vel.applied_wz = body_twist.deg_omega;
+
+    SteerChassis_solver.runBody(body_twist);
 }
 
 // 路径在 [s0, s0+len] 内的转向角（弧度）

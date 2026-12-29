@@ -157,6 +157,7 @@ public:
     }
 
     void run(const ChassisTwist &cmd);
+    void runBody(const ChassisTwist &body_twist);
     void stop(void);
 
     void homing(void){

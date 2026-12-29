@@ -160,9 +160,19 @@ void SteerWheel::homing(void){
 void SteerChassis::run(const ChassisTwist &twist){
 
     const float yaw = cur_world_pose_.yaw_deg * kDegToRad;
-    const float vx = twist.vx * std::cos(yaw) + twist.vy * std::sin(yaw);
-    const float vy = -twist.vx * std::sin(yaw) + twist.vy * std::cos(yaw);
-    const float omega = twist.deg_omega * kDegToRad; 
+    ChassisTwist body_twist{};
+    body_twist.vx = twist.vx * std::cos(yaw) + twist.vy * std::sin(yaw);
+    body_twist.vy = -twist.vx * std::sin(yaw) + twist.vy * std::cos(yaw);
+    body_twist.deg_omega = twist.deg_omega;
+
+    runBody(body_twist);
+}
+
+void SteerChassis::runBody(const ChassisTwist &body_twist){
+
+    const float vx = body_twist.vx;
+    const float vy = body_twist.vy;
+    const float omega = body_twist.deg_omega * kDegToRad; 
 
     if(std::fabs(vx) < 0.01f &&
        std::fabs(vy) < 0.01f &&

@@ -14,6 +14,7 @@
 #include "rm_pocket.hpp"
 #include "com_config.h"
 #include "host_msgs.hpp"
+#include "host_nav.hpp"
 #include "math_utils.hpp"
 
 #include "bsp_dwt.h"
@@ -141,6 +142,13 @@ static GlobalState global_state = GlobalState::READY;
 static bool fine_tune_latch = false;   // 一段hermite路径跑完，进入摇杆微调
 static bool path_armed = false;        // 是否已经看到新路径的 done=false，防止吃上一条路径的旧 done
 
+static constexpr uint8_t kHostEstopRetryMax = 3U;
+static bool host_vel_armed = false;                          // 手动门控武装：防上电/切档误触 + 推摇杆抢回锁存
+static ControlMode last_published_chassis_mode = ControlMode::PURELY_MANUAL;
+static uint8_t host_estop_retry = 0U;                        // 退出 HOST_VEL 时急停帧剩余重试次数
+static bool host_nav_cmd_sent = false;                       // GlobalState 当前步骤是否已发送 0x07 目标
+static bool host_nav_manual_override = false;                // GlobalState 当前步骤是否已被摇杆抢回微调
+
 
 
 ControlMode control_mode = ControlMode::PURELY_MANUAL;
@@ -156,7 +164,30 @@ void PurelyManualProcess(float dt);
 void nextStep();
 void StartPath(ChassisPathId path_id);
 bool PathMoveStep(ChassisPathId path_id);
+void StartHostVel();
+void StopHostVel();
+bool HostVelStep(float dt, bool confirm);
+bool HostNavStep(HostNavCmd::Cmd target, float dt, bool confirm);
 // void resetStep();
+
+static bool chassisStickMoved(const pub_rc_data &rc){
+    return std::abs(static_cast<int>(rc.joyLHori) - RmPocket::kChannelValueMid) >= RmPocket::kJoyDeadBand ||
+           std::abs(static_cast<int>(rc.joyLVert) - RmPocket::kChannelValueMid) >= RmPocket::kJoyDeadBand ||
+           std::abs(static_cast<int>(rc.joyRHori) - RmPocket::kChannelValueMid) >= RmPocket::kJoyDeadBand;
+}
+
+static void requestHostEmergencyStop(){
+    host_estop_retry = kHostEstopRetryMax;
+}
+
+static void trySendHostEmergencyStop(){
+    if (host_estop_retry == 0U) return;
+    if (host_nav::emergencyStop()) {
+        host_estop_retry = 0U;
+    } else {
+        --host_estop_retry;
+    }
+}
 
 //为了避免冗长，这个专门用来让这个任务知晓各个机构的姿态
 void TrygetPoses();
@@ -209,6 +240,8 @@ void controlTask(void *argument){
         if (publish || feedback_lost) {
             claw_cmd_pub.Publish(claw_control.command());
         }
+        // 退出 HOST_VEL 时尝试发送 0x07 急停，若 USB 忙则在后续 1ms 周期补发（最多 kHostEstopRetryMax 次）
+        trySendHostEmergencyStop();
 
         vTaskDelayUntil(&current, 1);
     }
@@ -218,9 +251,27 @@ void RC_Data_Process(float dt){
 
     last_control_mode = control_mode;
 
+    // 仅在“手动底盘态且 swB!=DOWN”时武装，防止上电、掉线重连、控完内爪(swA=DOWN,swB=DOWN)或退出自动时误切入 HOST_VEL
+    const bool in_manual_chassis = rc_data_msg.online &&
+                                   rc_data_msg.swD == RC_2_Pos_SW_State_t::UP &&
+                                   rc_data_msg.swA == RC_2_Pos_SW_State_t::UP;
+    const bool host_gate_on = in_manual_chassis &&
+                              rc_data_msg.swB == RC_3_Pos_SW_State_t::DOWN;
+    if (!in_manual_chassis) {
+        host_vel_armed = false;
+    } else if (!host_gate_on) {
+        host_vel_armed = true;
+    } else if (chassisStickMoved(rc_data_msg)) {
+        // 接管期间推底盘摇杆立即抢回并锁存，需把 swB 拨回再拨下才能重新交权
+        host_vel_armed = false;
+    }
+
     if(rc_data_msg.online && rc_data_msg.swD == RC_2_Pos_SW_State_t::DOWN){
         // 拨下来：整个底盘交给整车任务状态机
         control_mode = ControlMode::AUTOMATIC;
+    } else if (host_gate_on && host_vel_armed) {
+        // 手动底盘侧 swB=DOWN 且已武装：交给上位机车体速度接管
+        control_mode = ControlMode::HOST_VEL;
     } else {
         // 拨上去：纯手动。遥控器掉线时 com_config 也会强制 swD=UP，
         control_mode = ControlMode::PURELY_MANUAL;
@@ -235,11 +286,25 @@ void RC_Data_Process(float dt){
             GlobalProcess(dt);
         } break;
         case ControlMode::PURELY_MANUAL : {
+            // 从 HOST_VEL 切回手动瞬间先同步当前 yaw，防止手动位置环猛甩尾
+            if (last_published_chassis_mode == ControlMode::HOST_VEL) {
+                chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;
+            }
             PurelyManualProcess(dt);
         } break;
+        case ControlMode::HOST_VEL      : break;   // 速度指令由 chassis_task 消费 host_vel_cmd
         case ControlMode::PATH_READY    : break;   // 底盘在 chassis_task 里原地锁住
         case ControlMode::PATH_TRACKING : break;   // 目标点由 chassis_task 计算
     }
+
+    // 任何路径离开 HOST_VEL 都统一触发 0x07 急停；进入 HOST_VEL 时清除残留急停重试
+    if (last_published_chassis_mode == ControlMode::HOST_VEL &&
+        chassis_cmd_msg.cmd_type != ControlMode::HOST_VEL) {
+        requestHostEmergencyStop();
+    } else if (chassis_cmd_msg.cmd_type == ControlMode::HOST_VEL) {
+        host_estop_retry = 0U;
+    }
+    last_published_chassis_mode = chassis_cmd_msg.cmd_type;
 
 }
 
@@ -277,6 +342,8 @@ void GlobalProcess(float dt){
         global_state = GlobalState::READY;
         fine_tune_latch = false;
         path_armed = false;
+        host_nav_cmd_sent = false;
+        host_nav_manual_override = false;
         chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;  // 防止一进手动就转向 0°
     }
 
@@ -656,6 +723,67 @@ bool PathMoveStep(ChassisPathId path_id){
     return path_armed && chassis_path_state_msg.done;
 }
 
+void StartHostVel(){
+    chassis_cmd_msg.cmd_type = ControlMode::HOST_VEL;
+}
+
+void StopHostVel(){
+    host_nav_cmd_sent = false;
+    host_nav_manual_override = false;
+    if (last_published_chassis_mode == ControlMode::HOST_VEL ||
+        chassis_cmd_msg.cmd_type == ControlMode::HOST_VEL) {
+        chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;
+    }
+    chassis_cmd_msg.x_tar = 0.0f;
+    chassis_cmd_msg.y_tar = 0.0f;
+    chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+}
+
+// 只用 0x06：切入 HOST_VEL 听上位机速度；推底盘摇杆立即切手动微调；confirm 为真时退出并返回 true
+bool HostVelStep(float dt, bool confirm){
+    if (!host_nav_manual_override && chassisStickMoved(rc_data_msg)) {
+        host_nav_manual_override = true;
+        chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;
+    }
+
+    if (confirm) {
+        StopHostVel();
+        return true;
+    }
+
+    if (host_nav_manual_override) {
+        chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+        PurelyManualProcess(dt);
+    } else {
+        StartHostVel();
+    }
+    return false;
+}
+
+// 0x07 + 0x06：首次自动发一次导航目标，成功后再交由 HostVelStep 执行
+bool HostNavStep(HostNavCmd::Cmd target, float dt, bool confirm){
+    if (!host_nav_cmd_sent) {
+        if (confirm) {
+            StopHostVel();
+            return true;
+        }
+        if (chassisStickMoved(rc_data_msg)) {
+            host_nav_cmd_sent = true;
+            host_nav_manual_override = true;
+            chassis_cmd_msg.yaw_deg = imu_data_msg.yaw_deg;
+            chassis_cmd_msg.cmd_type = ControlMode::PURELY_MANUAL;
+            PurelyManualProcess(dt);
+            return false;
+        }
+        if (!host_nav::sendCmd(target)) {
+            chassis_cmd_msg.cmd_type = ControlMode::PATH_READY;
+            return false;
+        }
+        host_nav_cmd_sent = true;
+    }
+    return HostVelStep(dt, confirm);
+}
+
 void TrygetPoses(){
     (void)vision_pose_sub.TryGet(&vision_pose_msg);
     (void)chassis_path_state_sub.TryGet(&chassis_path_state_msg);
@@ -669,6 +797,8 @@ void nextStep(){
 
     fine_tune_latch = false;
     path_armed = false;
+    host_nav_cmd_sent = false;
+    host_nav_manual_override = false;
 
     global_state = static_cast<GlobalState>(
         static_cast<uint8_t>(global_state) + 1U);

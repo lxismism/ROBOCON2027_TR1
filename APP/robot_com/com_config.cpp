@@ -217,6 +217,9 @@ static void on_usb_host_vel_cmd(const uint8_t *data, uint8_t len, void *){
     }
     HostVelCmd parsed{};
     HostVelCmd::unpack(data, parsed);
+    if (!std::isfinite(parsed.vx) || !std::isfinite(parsed.vy) || !std::isfinite(parsed.wz)) {
+        return;
+    }
     host_vel_cmd_data = parsed;
     (void)host_vel_cmd_pub.Publish(pub_host_vel_cmd{
         parsed.vx, parsed.vy, parsed.wz, parsed.stamp_ms, parsed.seq, HAL_GetTick()

@@ -20,6 +20,7 @@ enum class ControlMode : uint8_t {
   AUTOMATIC,  //x坐标， y坐标， 目标yaw
   PATH_READY,     //路径跟踪就绪：底盘原地锁住，等待 swE 启动
   PATH_TRACKING,  //路径跟踪运行中：x_tar/y_tar/yaw_deg 不使用
+  HOST_VEL,       //上位机车体速度接管：底盘消费 host_vel_cmd，不使用 x_tar/y_tar/yaw_deg/path_id
 };
 
 //用于hermite路径规划
@@ -52,6 +53,9 @@ struct pub_chassis_cmd{
 
     PATH_TRACKING:
       path_id: 选择预设路径（ChassisPathId）
+
+    HOST_VEL:
+      底盘直接消费 host_vel_cmd 车体坐标系速度，不使用本消息的目标字段
   *
   */
 
