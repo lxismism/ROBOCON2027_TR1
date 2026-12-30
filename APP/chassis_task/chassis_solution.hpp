@@ -215,7 +215,7 @@ private:
 
     static constexpr std::array<float, 4> kDriveSign{1.0f, 1.0f, 1.0f, -1.0f}; //由于机械安装问题，每个轮子正转方向可能不一样，这个符号表以测试结果为准
 
-    static constexpr float kWheelMaxSpeed = 3.8f;   //最大轮速，与 motion.hpp 的 kMaxWheelSpeed 同步，为 2.5 m/s 巡航预留自转与纠偏余量
+    static constexpr float kWheelMaxSpeed = 4.2f;   //最大轮速，与 motion.hpp 的 kMaxWheelSpeed 同步，为 3.0 m/s 冲刺预留自转与纠偏余量
 
     SteerWheel steerwheels_[kWheelNum]{};
     Velocity_t velocitys_[kWheelNum]{};
