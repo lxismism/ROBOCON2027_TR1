@@ -151,6 +151,8 @@ static float yaw_window_start_s = 0.0f;     // 窗口起点弧长
 static float yaw_window_len     = 0.0f;     // 窗口长度 m
 static float yaw_from_deg       = 0.0f;     // 进入路径时的 yaw
 static float yaw_delta_deg      = 0.0f;     // 带符号的转角
+static float yaw_progress_s     = 0.0f;     // END 旋转窗内部推进弧长（进窗后不受弯道/刹车低速拖慢）
+static constexpr float kYawEndMinAdvance = 1.35f; // END 窗内等效最小推进速度 m/s（180°/1.8m ≈ 1.33 s 完成）
 
 // yaw 估计状态（每帧与 IMU 绝对角实时展开对齐消除累积漂移，帧间 1kHz 角速度插值）
 static float yaw_fused_cont      = 0.0f;
@@ -695,6 +697,7 @@ static float slopePathSpeedTarget(float s_proj){
 // 路径开始时重置 yaw 估计：以当前 IMU yaw 作为零漂移连续角起点
 static void resetYawEstimator(void){
     last_path_omega = 0.0f;
+    yaw_progress_s = 0.0f;
     yaw_imu_last_deg = imu_data_msg.yaw_deg;
     yaw_imu_anchor_cont = imu_data_msg.yaw_deg;
     yaw_fused_cont = imu_data_msg.yaw_deg;
@@ -889,11 +892,26 @@ void ChassisForPathTracking(){
     }
     const float v_path = motion::limitTranslation(twist.vx, twist.vy, local.tx, local.ty, along_cap);
 
-    // 连续航向闭环：途中保持瞬心比保护，进入终点低速收尾区直接锁定最终目标角允许原地补转
+    // 连续航向闭环：
+    // - START 模式沿路径弧长同步转并保持瞬心比保护；
+    // - END 模式在进入窗口前严格保持原角度（避开 L1 禁区），进窗后按不低于 kYawEndMinAdvance 推进，
+    //   避免被急弯或终点刹车低速拖成慢动作；终点低速收尾区直接锁定最终角允许原地补转。
     const auto yaw = yawWindow();
     const bool near_end_settle = (rem_s < 0.08f && actual_speed < 0.25f);
-    const float lead = std::min(v_path * kYawPhaseLeadS, std::max(0.0f, s_proj - yaw_window_start_s));
-    const float s_yaw = near_end_settle ? total_s : std::min(total_s, s_proj + lead);
+    const bool end_time_yaw = (path_yaw_phase == YawTurnPhase::END) &&
+                              (yaw_window_len > 1e-6f) &&
+                              (s_proj >= yaw_window_start_s);
+    float v_yaw_adv = v_path;
+    if(end_time_yaw){
+        const float yaw_end_s = yaw_window_start_s + yaw_window_len;
+        yaw_progress_s = std::clamp(std::max(yaw_progress_s + kYawEndMinAdvance * dt, s_proj),
+                                    yaw_window_start_s, yaw_end_s);
+        v_yaw_adv = (yaw_progress_s < yaw_end_s) ? std::max(v_path, kYawEndMinAdvance) : 0.0f;
+    } else {
+        yaw_progress_s = s_proj;
+    }
+    const float lead = std::min(v_yaw_adv * kYawPhaseLeadS, std::max(0.0f, yaw_progress_s - yaw_window_start_s));
+    const float s_yaw = near_end_settle ? total_s : std::min(total_s, yaw_progress_s + lead);
     const float yaw_ref_base = yaw.angle(s_yaw);
 
     float yaw_ref;
@@ -904,7 +922,7 @@ void ChassisForPathTracking(){
     }
 
     const float yaw_ctrl_err = yaw_ref - yaw_fused_cont;
-    const float yaw_ff = yaw.slope(s_proj) * v_path * kRadToDeg;
+    const float yaw_ff = yaw.slope(yaw_progress_s) * v_yaw_adv * kRadToDeg;
     float omega_des = yaw_ff + kYawKp * yaw_ctrl_err;
     math_utils::Clamp(omega_des, -kYawOmegaLimit, kYawOmegaLimit);
 
@@ -912,7 +930,7 @@ void ChassisForPathTracking(){
     if(yaw_rate_valid){
         omega_cmd = omega_des + kYawKdRate * (omega_des - yaw_rate_meas);
     }
-    if(!near_end_settle && s_yaw < total_s){
+    if(!near_end_settle && !end_time_yaw && s_yaw < total_s){
         omega_cmd = yaw.limitCorrection(s_proj, v_path, yaw_ff, omega_cmd);
     }
     omega_cmd = done ? 0.0f : motion::limitYawRate(omega_cmd, last_path_omega, dt, kYawOmegaLimit, kPathYawAccel);
