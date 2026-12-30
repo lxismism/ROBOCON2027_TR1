@@ -16,8 +16,6 @@
 #pragma once
 
 #include "gpio.h"
-#include "odometry.hpp"
-#include "speed_plan.hpp"
 
 #include "MotorBase.hpp"
 #include "CanBus.hpp"
@@ -64,38 +62,6 @@ struct ChassisTwist{
     float deg_omega;
 };
 
-// 供 Ozone 实时观测光电门与找零状态（在 Watched Data 中直接添加 g_homing_dbg 展开查看）
-struct HomingWheelDbg {
-    uint8_t ready;           // 1=本轮找零完成
-    uint8_t dir_online;      // 1=舵向 C620 在线
-    uint8_t homing_state;    // 0=Find1, 1=Find2, 2=Find3, 3=Check, 4=Finish
-    uint8_t raw_pin;         // 实时 GPIO 电平（0=低电平/遮挡，1=高电平/未遮挡）
-    uint8_t blocked;         // PhotoGate::isBlocked()（1=遮挡，0=未遮挡）
-    uint32_t raw_edge_cnt;   // 实时引脚电平跳变总次数（不依赖电机在线，手转舵轮可测光电门好坏）
-    uint32_t rising_cnt;     // homing() 捕获的遮挡上升沿次数
-    uint32_t falling_cnt;    // homing() 捕获的离开下降沿次数
-    uint32_t check_fail_cnt; // Check 校验失败（偏差>=5°）回退次数
-    float motor_sum_deg;     // 舵向电机当前累计角 (°)
-    float ramp_deg;          // 找零斜坡目标角 (°)
-    float first_zero;        // 第 1 次原始零点
-    float second_zero;       // 第 2 次原始零点
-    float third_zero;        // 第 3 次原始零点
-    float first_off;         // Wrap 到 [-180,180) 后的第 1 次偏置
-    float second_off;        // Wrap 到 [-180,180) 后的第 2 次偏置
-    float third_off;         // Wrap 到 [-180,180) 后的第 3 次偏置
-    float deg_offset;        // 最终锁定的零点偏置 (°)
-};
-
-struct HomingDbg {
-    uint32_t tick_ms;        // 刷新时间戳（确认数据在实时更新）
-    uint8_t all_ready;       // 1=四轮全部找零完成
-    uint8_t ready_mask;      // bit0~3 对应 0~3 号轮完成状态（0x0F=全完成）
-    uint8_t blocked_mask;    // bit0~3 对应 0~3 号光电门实时遮挡状态（低电平=1）
-    HomingWheelDbg wheel[kWheelNum]; // 0=PD14(右上) 1=PD15(左上) 2=PF8(左下) 3=PF9(右下)
-};
-
-extern "C" volatile HomingDbg g_homing_dbg;
-
 class SteerWheel{
 public:
     SteerWheel() = default;
@@ -116,31 +82,16 @@ public:
         homing_way_ = homing_way;
         edge_at_zero_ = edge_at_zero;
     }
-    void setVelocity(Velocity_t target);
-    float updateDirection(Velocity_t &io_target, bool chassis_moving);
-    void applyDriveSpeed(float wheel_speed_mps);
+    void setVelocity(Velocity_t target_velocity);
     void stop(void);                 // 原地保持：舵轮锁住当前角度，驱动轮零速
     void homing(void);
-    void fillHomingDebug(volatile HomingWheelDbg &out);
     bool IsReady(void) { return hashoming_; }
     Velocity_t getVelocity(){ return current_velocity_; }
-    bool directionOnline() const{ return !dirmotor_->isOffline(); }
-
-    // 同一轮的 CAN 反馈一次取完，临界区外再换算角度和线速度。
-    struct Feedback {
-        float sum_deg, dps, current, duty;
-        uint32_t ms, seq;
-    };
-    Feedback feedback{};
     void updateWheelState(){
-        const auto mask = __get_PRIMASK();
-        __disable_irq();
-        feedback = {dirmotor_->getSumDeg(), drivemotor_->getDegSpeed(), drivemotor_->motorCurrent(),
-                    drivemotor_->duty(), drivemotor_->sampleMs(), drivemotor_->sampleSeq()};
-        __set_PRIMASK(mask);
         updateDirDeg();
-        updateSpeed();
+        updateSpeed();        
     }
+
 
 private:
     static constexpr float kWheelDiameter = 0.104f;     //轮径
@@ -170,31 +121,20 @@ private:
 
     HomingState homing_state_{};
     bool hashoming_{false};
-    uint8_t raw_pin_inited_{0U};
-    uint8_t last_raw_pin_{1U};
-    uint32_t raw_edge_cnt_{0U};
-    uint32_t rising_cnt_{0U};
-    uint32_t falling_cnt_{0U};
-    uint32_t check_fail_cnt_{0U};
-    float last_check_off_[3]{};
 /*------------------------------homing----------------------------*/
 
     Velocity_t current_velocity_{};
-
+    Velocity_t last_velocity_{};
     float wheel_sum_deg_{0.0f};
-    float hold_dir_deg_{0.0f};
-    bool reverse_{false};
-    bool holding_{false};
-    bool hold_inited_{false};
 
     void updateDirDeg(){
-        wheel_sum_deg_ = feedback.sum_deg / kWheelDirReduction;
+        wheel_sum_deg_ = dirmotor_->getSumDeg() / kWheelDirReduction;
         current_velocity_.dir_deg = math_utils::WrapAngle(wheel_sum_deg_ - deg_offset_,
             -180.0f, 180.0f);
     }
 
     void updateSpeed(){
-        current_velocity_.speed = feedback.dps * kDegToRad * kWheelRadmeter / kWheelDriveReduction;
+        current_velocity_.speed = drivemotor_->getDegSpeed() * kDegToRad * kWheelRadmeter / kWheelDriveReduction;
     }
 
 };
@@ -217,16 +157,6 @@ public:
     }
 
     void run(const ChassisTwist &cmd);
-    const SteerWheel::Feedback &feedback(unsigned i) const{ return steerwheels_[i].feedback; }
-    Velocity_t wheel(unsigned i){ return steerwheels_[i].getVelocity(); }
-    Velocity_t target(unsigned i) const{ return velocitys_[i]; }
-
-    motion::Estimator estimate{};
-    uint32_t wheel_ms[4]{};
-    float residual{};
-    bool wheel_valid{};
-    bool drive_feedback_valid{};
-
     void stop(void);
 
     void homing(void){
@@ -234,8 +164,6 @@ public:
             steerwheels_[i].homing();
         }
     }
-
-    void updateHomingDebug(void);
 
     bool HasHoming(void){
 
@@ -252,7 +180,9 @@ public:
     }
 
     void updateChassisState(const pub_imu_data &imu_data){
-        snapshot();
+        for(uint8_t i = 0; i < kWheelNum; ++i){
+            steerwheels_[i].updateWheelState();
+        }
         ForWardKine(imu_data);
     }
 
@@ -266,16 +196,26 @@ public:
 private:
 
 
+    //ky,kx的值即便在同一个机器人上，也应该是可以不同的，其中，它的原点取决于你想让机器人自转时，绕机器人的哪个点旋转
+    static constexpr float ky0 = 0.22125f;  //ky的含义是，点到x轴的距离
+    static constexpr float kx0 = 0.25f; //kx的含义是，点到y轴的距离
+    static constexpr float ky1 = 0.22125f;  //ky的含义是，点到x轴的距离
+    static constexpr float kx1 = 0.25f; //kx的含义是，点到y轴的距离
+    static constexpr float ky2 = 0.22125f;  //ky的含义是，点到x轴的距离
+    static constexpr float kx2 = 0.25f; //kx的含义是，点到y轴的距离
+    static constexpr float ky3 = 0.22125f;  //ky的含义是，点到x轴的距离
+    static constexpr float kx3 = 0.25f; //kx的含义是，点到y轴的距离
+
     static constexpr float kWheelsRestDeg[kWheelNum]{
-        std::atan2(motion::kWheelX[0], -motion::kWheelY[0])*kRadToDeg,
-        std::atan2(motion::kWheelX[1], -motion::kWheelY[1])*kRadToDeg,
-        std::atan2(motion::kWheelX[2], -motion::kWheelY[2])*kRadToDeg,
-        std::atan2(motion::kWheelX[3], -motion::kWheelY[3])*kRadToDeg
+        std::atan2(kx0, -ky0) * kRadToDeg,
+        std::atan2(-kx1, -ky1) * kRadToDeg,
+        std::atan2(-kx2, ky2) * kRadToDeg,
+        std::atan2(kx3, ky3) * kRadToDeg
     };
-    uint32_t run_time_{};
-    float last_raw_dir_[kWheelNum]{};
-    void snapshot();
+
     static constexpr std::array<float, 4> kDriveSign{1.0f, 1.0f, 1.0f, -1.0f}; //由于机械安装问题，每个轮子正转方向可能不一样，这个符号表以测试结果为准
+
+    static constexpr float kWheelMaxSpeed = 2.5f;   //最大轮速，这个跟限制底盘最大移动速度不是一回事，它是为了避免解算时算出的单个轮子速度超过电机物理极限设计的
 
     SteerWheel steerwheels_[kWheelNum]{};
     Velocity_t velocitys_[kWheelNum]{};
@@ -283,11 +223,16 @@ private:
 
     float acc_x_{};       // 底盘实际 x 加速度 m/s^2
     float acc_y_{};       // 底盘实际 y 加速度 m/s^2
+    float last_vx_{};     // 上一次的 vx，用于差分
+    float last_vy_{};     // 上一次的 vy，用于差分
 
     ChassisPose cur_world_pose_{};
-
+    ChassisPose chassis_target_pose_{};
 
     float rest_time_{};
+    uint32_t DWT_rest_cnt_{}; //这个是为了计算静止时间设置的
+    
+    uint32_t DWT_cnt_{};    //这个是为了积分出位置设置的
 
     /**
      * @brief   稀释函数，即当有一个轮子速度超过设置的最大轮速
@@ -306,11 +251,11 @@ private:
             }
         }
 
-        if(max_speed < motion::kMaxWheelSpeed){
+        if(max_speed < kWheelMaxSpeed){
             return;
         }
 
-        const float scale = motion::kMaxWheelSpeed / max_speed;
+        const float scale = kWheelMaxSpeed / max_speed;
         for(uint8_t i = 0; i < kWheelNum; ++i){
             velocitys_[i].speed *= scale;
         }
@@ -323,9 +268,7 @@ private:
         cur_world_pose_.x = 0.0f;
         cur_world_pose_.y = 0.0f;
         cur_world_pose_.yaw_deg = 0.0f;
-        estimate = {};
-        wheel_valid = false;
-        drive_feedback_valid = false;
+        DWT_cnt_ = 0U;
     }
 
 };

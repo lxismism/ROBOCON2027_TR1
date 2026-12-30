@@ -23,6 +23,7 @@
 #include "bsp_dwt.h"
 
 #include "ramp_planner.hpp"
+#include "odometry.hpp"
 #include "speed_plan.hpp"
 #include "motion_trace.hpp"
 #include "hermite_path.hpp"       
@@ -68,6 +69,7 @@ static constexpr float kYawMaxAccel = 2700.0f;
 
 /*------------------------------------------------以下为 路径跟踪 参数--------------------------------------------------------*/
 static HermitePath chassis_path{};
+static motion::Estimator radar_est{};
 static motion::Plan speed_plan;
 static float planned_speed;
 
@@ -495,13 +497,12 @@ static void captureMotion(){
     }
     previous = now;
     auto &ch = SteerChassis_solver;
-    auto &est = ch.estimate;
+    auto &est = radar_est;
     auto fk = ch.getChassisTwist();
     const bool tracking = chassis_cmd_msg.cmd_type == ControlMode::PATH_TRACKING;
     uint32_t flags = uint32_t(chassis_cmd_msg.cmd_type) | (uint32_t(chassis_cmd_msg.path_id) << 8) |
                      (uint32_t(tracking && chassis_path_state_msg.done) << 16) |
                      (uint32_t(tracking && path_fault) << 17) | (uint32_t(est.healthy(now)) << 18) |
-                     (uint32_t(ch.wheel_valid) << 19) |
                      ((tracking ? path_fault : 0U) << 21);
     // 先填数据，最后发布序号，避免导出时把写到一半的行当成有效记录。
     auto &row = motionTrace[motionCount % motion::kTraceSize];
@@ -526,8 +527,9 @@ static void captureMotion(){
            {}};
     for(unsigned i = 0; i < 4; i++){
         auto *drive = chassis_drivemotors[i];
-        row.wheels[i] = {ch.wheel_ms[i],     ch.target(i).dir_deg,   ch.wheel(i).dir_deg, drive->getRefDegSpeed(),
-                         ch.feedback(i).dps, ch.feedback(i).current, ch.feedback(i).duty};
+        auto *dir = chassis_dirmotors[i];
+        row.wheels[i] = {drive->getLastRxTick(), dir->getRefDeg(), dir->getSumDeg(),
+                         drive->getRefDegSpeed(), drive->getDegSpeed(), 0.0f, 0.0f};
     }
     __DMB();
     row.sequence = motionCount + 1;
@@ -557,12 +559,14 @@ void chassisTask(void *argument){
         }
 
         if(!SteerChassis_solver.HasHoming()){
+            radar_est = {};
             SteerChassis_solver.homing();
         } else {
             SteerChassis_solver.updateChassisState(imu_data_msg);
-            auto &est = SteerChassis_solver.estimate;
+            const uint32_t now = HAL_GetTick();
+            radar_est.predict(now);
             if(received){
-                est.radar(HAL_GetTick(), frame.timestamp_ms, frame.x, frame.y);
+                radar_est.radar(now, frame.timestamp_ms, frame.x, frame.y);
             }
             (void)chassis_cmd_sub.TryGet(&chassis_cmd_msg);
             // 切换路径或重新进入跟踪时，清除上一段的进度、故障和控制器状态。
@@ -580,7 +584,7 @@ void chassisTask(void *argument){
                     rebuildYawWindow();
                     auto start = chassis_path.sample(0.0f);
                     speed_plan.start(chassis_path.getTotalLength(),
-                                     std::max(0.0f, est.east.v * start.tx + est.north.v * start.ty),
+                                     std::max(0.0f, radar_est.east.v * start.tx + radar_est.north.v * start.ty),
                                      terminalSpeed(active_path, handoff_speed), kPathLatAccel);
                 }
                 last_cmd_type = chassis_cmd_msg.cmd_type;
@@ -758,7 +762,7 @@ void ChassisForPathTracking(){
         return;
     }
 
-    auto &est = SteerChassis_solver.estimate;
+    auto &est = radar_est;
     const uint32_t now = HAL_GetTick();
     const float dt = updateYawEstimator();
     if(!chassis_path.isValid()){
@@ -805,6 +809,7 @@ void ChassisForPathTracking(){
     const float ex_end = end_pt.x - pose_x;
     const float ey_end = end_pt.y - pose_y;
     const float dist_to_end = std::sqrt(ex_end * ex_end + ey_end * ey_end);
+    const float along_to_end = ex_end * end_pt.tx + ey_end * end_pt.ty;
     const float rem_s = std::max(0.0f, total_s - s_proj);
     const float term_v = terminalSpeed(active_path, handoff_speed);
 
@@ -814,7 +819,7 @@ void ChassisForPathTracking(){
         std::fabs(math_utils::WrapAngle((yaw_from_deg + yaw_delta_deg) - yaw_fused_cont, -180.0f, 180.0f));
     const bool yaw_done = (path_yaw_phase == YawTurnPhase::NONE) ||
                           ((yaw_done_err < kYawDoneDeg) && (std::fabs(yaw_rate_meas) < kYawDoneOmega));
-    const bool done = (actual_speed < std::min(kPathDoneSpeed, handoff_speed)) &&
+    const bool done = (actual_speed < kPathDoneSpeed) &&
                       (rem_s < kPathDoneDist) && (dist_to_end < kPathDoneDist) && yaw_done;
     float progress_ratio = (total_s > 1e-4f) ? (s_proj / total_s) : 1.0f;
     math_utils::Clamp(progress_ratio, 0.0f, 1.0f);
@@ -850,23 +855,32 @@ void ChassisForPathTracking(){
     twist.vy = v_along_cmd * dir_pt.ty + v_lat_cmd * ny;
     float along_cap = v_along_cmd;
 
-    // 零终速路径在终点圈平滑切入二维坐标吸合闭环，防止开环惯性冲过头停不回点位
-    if(term_v <= 1e-4f && rem_s < kPathEndCaptureDist){
+    // 终点保护：
+    // - 零终速路径在终点圈内平滑切入二维坐标吸合；
+    // - 非零终速路径到达/越过终点面但尚未 done（如等待 yaw 收尾）时停止前蠕，改用二维吸合守住终点，防冲出终区。
+    const bool zero_end_capture = (term_v <= 1e-4f && rem_s < kPathEndCaptureDist);
+    const bool handoff_end_hold = (term_v > 1e-4f && rem_s < kPathEndCaptureDist &&
+                                   (rem_s <= 0.03f || along_to_end <= 0.0f));
+    if(zero_end_capture || handoff_end_hold){
         float vx_end = 0.0f, vy_end = 0.0f;
         if(dist_to_end > kPathTrackDeadBand){
             vx_end = kPathTrackKp * ex_end - kPathLatKd * est.east.v;
             vy_end = kPathTrackKp * ey_end - kPathLatKd * est.north.v;
             const float mag = std::sqrt(vx_end * vx_end + vy_end * vy_end);
-            const float cap = std::max(v_along_cmd, 0.8f);
+            const float cap = zero_end_capture ? std::max(v_along_cmd, 0.8f) : 0.35f;
             if(mag > cap){
                 vx_end *= cap / mag;
                 vy_end *= cap / mag;
             }
         }
-        const float blend = 1.0f - std::clamp(rem_s / kPathEndCaptureDist, 0.0f, 1.0f);
+        const float blend = zero_end_capture
+            ? (1.0f - std::clamp(rem_s / kPathEndCaptureDist, 0.0f, 1.0f))
+            : 1.0f;
         twist.vx += blend * (vx_end - twist.vx);
         twist.vy += blend * (vy_end - twist.vy);
-        along_cap = std::max(along_cap, std::min(0.6f, kPathTrackKp * dist_to_end));
+        along_cap = (along_to_end > 0.0f)
+            ? std::max(zero_end_capture ? along_cap : 0.0f, std::min(0.6f, kPathTrackKp * dist_to_end))
+            : 0.0f;
     }
 
     if(done){
@@ -953,8 +967,8 @@ void rebuildPath(uint8_t path_id){
     }
 
     // 起点用当前位姿覆盖，起点切线为：起点指向下一个点的向量（不归一化）
-    points[0].x = SteerChassis_solver.estimate.east.p;
-    points[0].y = SteerChassis_solver.estimate.north.p;
+    points[0].x = radar_est.east.p;
+    points[0].y = radar_est.north.p;
     dirs[0].x = points[1].x - points[0].x;
     dirs[0].y = points[1].y - points[0].y;
 

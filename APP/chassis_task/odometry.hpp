@@ -33,7 +33,7 @@ struct Axis {
         vv += q * t;
     }
 
-    // Joseph 形式更新位置观测协方差，保证数值正定。
+    // 严格 Joseph 形式更新位置观测协方差 P+ = (I - KH) P (I - KH)^T + K R K^T，保证长期正定不发散。
     void position(float obs, float noise){
         const float s = pp + noise;
         const float kp = pp / s;
@@ -41,8 +41,9 @@ struct Axis {
         const float err = obs - p;
         p += kp * err;
         v += kv * err;
-        const float next_pp = std::max(1e-10f, pp - 2.0f * kp * pp + kp * kp * s);
-        const float next_pv = kp * kv * s - kp * pv - kv * pp;
+        const float omk = 1.0f - kp;
+        const float next_pp = std::max(1e-10f, omk * omk * pp + kp * kp * noise);
+        const float next_pv = omk * (pv - kv * pp) + kp * kv * noise;
         const float next_vv = std::max(1e-9f, vv - 2.0f * kv * pv + kv * kv * s);
         pp = next_pp;
         pv = next_pv;
@@ -57,7 +58,11 @@ struct Estimator {
     bool ready{}, seen{};
     float radar_nis{};
 
-    bool healthy(uint32_t now) const{ return ready && now - accepted <= kRadarTimeoutMs; }
+    bool healthy(uint32_t now) const{
+        return ready && now - accepted <= kRadarTimeoutMs &&
+               std::isfinite(east.p) && std::isfinite(east.v) &&
+               std::isfinite(north.p) && std::isfinite(north.v);
+    }
 
     void predict(uint32_t now){
         if(!ready){
@@ -83,6 +88,10 @@ struct Estimator {
         }
         seen = true;
         stamp = ts;
+        if(ready && (!std::isfinite(east.p) || !std::isfinite(east.pp) ||
+                     !std::isfinite(north.p) || !std::isfinite(north.pp))){
+            ready = false;
+        }
         if(!ready){
             east.reset(px, vx);
             north.reset(py, vy);
@@ -93,7 +102,7 @@ struct Estimator {
         const float dx = px - east.p;
         const float dy = py - north.p;
         radar_nis = dx * dx / (east.pp + kRadarVar) + dy * dy / (north.pp + kRadarVar);
-        if(radar_nis > kRadarNisGate){
+        if(!std::isfinite(radar_nis) || radar_nis > kRadarNisGate){
             return;
         }
         accepted = now;

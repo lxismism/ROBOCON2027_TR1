@@ -12,21 +12,23 @@
 namespace motion {
 
 // 底盘线速度、加速度用 m/s、m/s²，舵向规划参数用 rad/s、rad/s²。
-// 递进提速测试档位参考（单轮上限 4.2 m/s 已为 3.0 m/s 巡航预留自转与纠偏余量）：
-//   1. 低速首测档 (当前默认): Speed = 1.5, Accel = 2.6, Brake = 1.6
-//   2. 常规比赛档          : Speed = 2.0, Accel = 3.2, Brake = 2.0
-//   3. 高速进阶档          : Speed = 2.5, Accel = 3.8, Brake = 2.4
-//   4. 极限冲刺档          : Speed = 3.0, Accel = 4.5, Brake = 2.8 (需先验证场地摩擦与停车裕量)
+// 注意：当前底层 chassis_solution.hpp 为 main 原版，kWheelMaxSpeed = 2.5f；
+//       因此 kMaxWheelSpeed 先与之对齐为 2.5f；将来升到 2.5~3.0 m/s 档时两处一起提高到 4.2f。
+// 递进提速测试档位参考：
+//   1. 低速首测档 (当前默认): Speed = 1.5, Accel = 2.6, Brake = 1.6 (kWheelMaxSpeed = 2.5)
+//   2. 常规比赛档          : Speed = 2.0, Accel = 3.2, Brake = 2.0 (kWheelMaxSpeed >= 3.2)
+//   3. 高速进阶档          : Speed = 2.5, Accel = 3.8, Brake = 2.4 (kWheelMaxSpeed >= 3.8)
+//   4. 极限冲刺档          : Speed = 3.0, Accel = 4.5, Brake = 2.8 (kWheelMaxSpeed = 4.2，需先验摩擦与刹车)
 // TR1_STUDIO_BEGIN:motion_limits
 TR1_PARAM float kMaxChassisSpeed = 1.5f;
-TR1_PARAM float kMaxWheelSpeed = 4.2f;
+TR1_PARAM float kMaxWheelSpeed = 2.5f;
 TR1_PARAM float kMaxAccel = 2.6f;
 TR1_PARAM float kBrakeAccel = 1.6f;
 TR1_PARAM float kMaxJerk = 60.0f;
 TR1_PARAM float kMaxSteerRate = 7.0f;
 TR1_PARAM float kMaxSteerAccel = 48.0f;
 TR1_PARAM float kYawSkewLeadS = 0.03f;
-// TR1_STUDIO_END:motion_limitsqaqqaa
+// TR1_STUDIO_END:motion_limits
 constexpr float kDegToRad = 0.01745329252f;
 
 // 轮心相对底盘中心的坐标，按轮号 0~3 排列，单位 m。

@@ -16,8 +16,7 @@ public:
     PhotoGate(GPIO_TypeDef* GPIO_Port, uint16_t GPIO_Pin)
         : gpio_port_(GPIO_Port), gpio_pin_(GPIO_Pin){}
 
-    bool isBlocked() const { return state_; }
-    uint8_t readRawPin() const { return (HAL_GPIO_ReadPin(gpio_port_, gpio_pin_) == GPIO_PIN_SET) ? 1U : 0U; }
+    bool isBlocked(){ return state_; }
 
     bool hasRisingEdge(){ return ((!last_state_) && state_); }
     bool hasFallingEdge(){ return (last_state_ && (!state_)); }

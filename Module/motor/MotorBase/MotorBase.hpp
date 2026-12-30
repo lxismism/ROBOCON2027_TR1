@@ -46,11 +46,8 @@ public:
         
     }
     void setDegWithSpeed(float deg, float deg_speed){
-        const auto mask = __get_PRIMASK();
-        __disable_irq();
         ref_deg_ = deg;
         ref_deg_speed_ = deg_speed;
-        __set_PRIMASK(mask);
     }
 
     void setMit(float ref_deg, float ref_deg_speed, float ref_torque){
@@ -129,14 +126,7 @@ private:
     }
 
     void pidDegWithSpeedUpdate(void){
-        // CAN 发送任务和指令发布任务可能互相抢占，两个目标量取同一拍。
-        const auto mask = __get_PRIMASK();
-        __disable_irq();
-        const float angle = ref_deg_;
-        const float speed = ref_deg_speed_;
-        __set_PRIMASK(mask);
-
-        ramp_deg_ = deg_planner_.computeOutput(angle, speed);
+        ramp_deg_ = deg_planner_.computeOutput(ref_deg_, ref_deg_speed_);
         ramp_deg_speed_ = PID_Calculate(&deg_pid_, sum_deg_, ramp_deg_, deg_planner_.getAccel());
         cmd_ = PID_Calculate(&deg_speed_pid_, deg_speed_, ramp_deg_speed_);
     }

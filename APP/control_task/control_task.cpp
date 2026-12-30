@@ -9,7 +9,6 @@
  * 
  */
 
-#include "motion.hpp"
 #include "control_task.h"
 #include "claw_control.hpp"
 #include "rm_pocket.hpp"
@@ -694,15 +693,18 @@ void PurelyManualProcess(float dt){
         return;
     }
 
-    // 左杆分轴处理死区，微调时可以只沿 X 或 Y 移动。
-    const auto translation = [](float raw){
-        float delta = raw - kChannelValueMid;
-        return motion::stick(delta, delta > 0 ? kChannelValueMax - kChannelValueMid
-                                              : kChannelValueMid - kChannelValueMin,
-                             kJoyDeadBand);
-    };
-    chassis_cmd_msg.x_tar = Max_Chassis_cmds.x_tar * translation(rc_data_msg.joyLHori);
-    chassis_cmd_msg.y_tar = Max_Chassis_cmds.y_tar * translation(rc_data_msg.joyLVert);
+    chassis_cmd_msg.x_tar = 
+    std::abs(static_cast<float>(rc_data_msg.joyLHori) - kChannelValueMid) < kJoyDeadBand ? 
+    0.0f :
+    math_utils::Map(static_cast<float>(rc_data_msg.joyLHori),
+        kChannelValueMin, kChannelValueMax,
+        -Max_Chassis_cmds.x_tar, Max_Chassis_cmds.x_tar);
+    chassis_cmd_msg.y_tar = 
+    std::abs(static_cast<float>(rc_data_msg.joyLVert) - kChannelValueMid) < kJoyDeadBand ? 
+    0.0f :
+    math_utils::Map(static_cast<float>(rc_data_msg.joyLVert),
+        kChannelValueMin, kChannelValueMax,
+        -Max_Chassis_cmds.y_tar, Max_Chassis_cmds.y_tar);
 
     // 死区外从零连续起步，线性占比越大，小杆量转向越灵敏。
     constexpr float kYawLinearWeight = 0.4f;
