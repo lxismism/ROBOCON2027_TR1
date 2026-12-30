@@ -11,16 +11,22 @@
 
 namespace motion {
 
-// 底盘线速度、加速度用 m/s、m/s²，舵向规划参数用 rad/s、rad/s²。带载上限待实测。
+// 底盘线速度、加速度用 m/s、m/s²，舵向规划参数用 rad/s、rad/s²。
+// 递进提速测试档位参考（单轮上限 4.2 m/s 已为 3.0 m/s 巡航预留自转与纠偏余量）：
+//   1. 低速首测档 (当前默认): Speed = 1.5, Accel = 2.6, Brake = 1.6
+//   2. 常规比赛档          : Speed = 2.0, Accel = 3.2, Brake = 2.0
+//   3. 高速进阶档          : Speed = 2.5, Accel = 3.8, Brake = 2.4
+//   4. 极限冲刺档          : Speed = 3.0, Accel = 4.5, Brake = 2.8 (需先验证场地摩擦与停车裕量)
 // TR1_STUDIO_BEGIN:motion_limits
-TR1_PARAM float kMaxChassisSpeed = 1.6f;
-TR1_PARAM float kMaxWheelSpeed = 3.0f;
-TR1_PARAM float kMaxAccel = 3.0f;
+TR1_PARAM float kMaxChassisSpeed = 1.5f;
+TR1_PARAM float kMaxWheelSpeed = 4.2f;
+TR1_PARAM float kMaxAccel = 2.6f;
 TR1_PARAM float kBrakeAccel = 1.6f;
 TR1_PARAM float kMaxJerk = 60.0f;
 TR1_PARAM float kMaxSteerRate = 7.0f;
 TR1_PARAM float kMaxSteerAccel = 48.0f;
-// TR1_STUDIO_END:motion_limits
+TR1_PARAM float kYawSkewLeadS = 0.03f;
+// TR1_STUDIO_END:motion_limitsqaqqaa
 constexpr float kDegToRad = 0.01745329252f;
 
 // 轮心相对底盘中心的坐标，按轮号 0~3 排列，单位 m。
@@ -31,65 +37,4 @@ inline float stick(float delta, float span, float dead){
     float u = std::clamp((std::abs(delta) - dead) / (span - dead), 0.0f, 1.0f);
     return std::copysign(u * (0.4f + 0.6f * u * u), delta);
 }
-
-inline float wrap(float d){
-    return std::remainder(d, 360.0f);
-}
-
-struct Wheel {
-    float angle, speed;
-};
-
-struct Steering {
-    bool valid{}, reverse{}, holding{};
-    float last_angle{};
-
-    Wheel target(float angle, float speed, float actual, bool near_centre){
-        // 只保持靠近瞬心的单轮，整车微调时仍允许转舵。
-        holding = near_centre && std::abs(speed) < (holding ? 0.05f : 0.02f);
-        if(holding){
-            if(!valid){
-                last_angle = actual;
-                valid = true;
-            }
-            return {last_angle, speed * std::cos((angle - last_angle) * kDegToRad)};
-        }
-        float angle_err = wrap(angle - actual);
-        // 90° 两侧各留 4° 滞回，避免驱动正反反复切换。
-        if(!valid || std::abs(std::abs(angle_err) - 90.0f) > 4.0f){
-            reverse = std::abs(angle_err) > 90;
-        }
-        if(reverse){
-            angle_err = wrap(angle_err + 180.0f);
-        }
-        valid = true;
-        last_angle = actual + angle_err;
-        return {last_angle, reverse ? -speed : speed};
-    }
-};
-
-struct Slew {
-    float position{}, rate{};
-    bool valid{};
-
-    float advance(float measured, float requested, float dt){
-        if(!valid){
-            position = measured;
-            rate = 0;
-            valid = true;
-        }
-        const float error = wrap(requested - position);
-        const float max_rate = kMaxSteerRate / kDegToRad, max_accel = kMaxSteerAccel / kDegToRad;
-        // 剩余角度越小，允许的角速度越低，保证到目标前能减速。
-        float desired = std::copysign(std::min(max_rate, std::sqrt(2 * max_accel * std::abs(error))), error);
-        if(std::abs(error) < max_accel * dt * dt && std::abs(rate) <= max_accel * dt){
-            rate = 0;
-            position = requested;
-        } else {
-            rate += std::clamp(desired - rate, -max_accel * dt, max_accel * dt);
-            position += rate * dt;
-        }
-        return wrap(position - measured);
-    }
-};
 } // namespace motion

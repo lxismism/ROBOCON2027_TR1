@@ -4,34 +4,30 @@
 
 namespace motion {
 
-// 制动建立延迟、速度环响应时间与 MPC 权重参数，单位见各注释。
+// 制动前瞻时间与速度斜坡响应时间。
 // TR1_STUDIO_BEGIN:speed_plan_params
-TR1_PARAM float kBrakeDelay = 0.1f;            // 制动建立延迟 (s)
-TR1_PARAM float kSpeedResponseTime = 0.08f;    // 速度环响应时间 (s)
-TR1_PARAM float kBrakeOverrunMargin = 0.1f;    // 制动超限强制归零余量 (m)
-TR1_PARAM float kEnvelopeFeedDt = 0.06f;       // 包络前馈预测时间 (s)
-TR1_PARAM float kForwardFeedbackGain = 0.8f;   // 制动边界连续修正增益
-TR1_PARAM float kMpcOverWeight = 6.0f;         // MPC 超速代价权重
-TR1_PARAM float kMpcUnderWeight = 1.0f;        // MPC 欠速代价权重
-TR1_PARAM float kMpcAccelWeight = 0.0005f;     // MPC 加速度平滑权重
-TR1_PARAM float kMpcBrakeExcessWeight = 40.0f; // MPC 制动不足惩罚权重
-TR1_PARAM float kMpcSpeedReward = 0.015f;      // MPC 速度激励权重
+TR1_PARAM float kBrakeDelay = 0.1f;            // 制动建立前瞻时间 (s)
+TR1_PARAM float kSpeedResponseTime = 0.08f;    // 速度斜坡响应时间常数 (s)
 // TR1_STUDIO_END:speed_plan_params
 
 inline float stopDistance(float v){
-    return v * kBrakeDelay + v * v / (2 * kBrakeAccel);
+    return v * kBrakeDelay + v * v / (2.0f * kBrakeAccel);
 }
 
 inline float safeSpeed(float d){
     const float b = kBrakeAccel * kBrakeDelay;
-    return std::sqrt(b * b + 2 * kBrakeAccel * std::max(0.0f, d)) - b;
+    return std::sqrt(b * b + 2.0f * kBrakeAccel * std::max(0.0f, d)) - b;
 }
 
 struct Geometry {
-    float tx, ty, yaw, slope, limit;
-    float accel = kMaxAccel;
+    float tx, ty;               // 路径单位切线
+    float kappa;                // 路径解析有符号曲率 (1/m)
+    float yaw, slope;           // 航向角 (rad) 与航向对弧长的导数 (rad/m)
+    float limit;                // 外部局部速度上限 (m/s)
+    float accel = kMaxAccel;    // 局部可用切向加速度上限 (m/s²)
+    float brake = kBrakeAccel;  // 局部可用切向减速度上限 (m/s²)
     float yaw_rate = 3.14159265f;
-}; // yaw 为航向角(rad)，slope 为航向角对弧长的导数(rad/m)
+};
 
 // 航向窗口按弧长定义。角度输入用度，规划器内的角度导数用 rad/m。
 struct YawWindow {
@@ -42,17 +38,17 @@ struct YawWindow {
     float angle(float s) const{
         if(length <= 1e-6f) return from_deg;
         float u = std::clamp((s - start) / length, 0.0f, 1.0f);
-        float b = band(), d = std::min(u, 1 - u), z = d / b;
-        float area = d < b ? b * z * z * z * (1 - 0.5f * z) : d - 0.5f * b;
-        float progress = area / (1 - b);
-        return from_deg + delta_deg * (u < 0.5f ? progress : 1 - progress);
+        float b = band(), d = std::min(u, 1.0f - u), z = d / b;
+        float area = d < b ? b * z * z * z * (1.0f - 0.5f * z) : d - 0.5f * b;
+        float progress = area / (1.0f - b);
+        return from_deg + delta_deg * (u < 0.5f ? progress : 1.0f - progress);
     }
 
     float slope(float s) const{
-        if(length <= 1e-6f) return 0;
+        if(length <= 1e-6f) return 0.0f;
         float u = (s - start) / length;
-        float z = std::clamp(std::min(u, 1 - u) / band(), 0.0f, 1.0f);
-        return z * z * (3 - 2 * z) * delta_deg * kDegToRad / (length * (1 - band()));
+        float z = std::clamp(std::min(u, 1.0f - u) / band(), 0.0f, 1.0f);
+        return z * z * (3.0f - 2.0f * z) * delta_deg * kDegToRad / (length * (1.0f - band()));
     }
 
     // 旋转反馈不能随意把瞬心拉到轮心附近。保留路径自身要求的旋转及终点对角能力。
@@ -72,37 +68,40 @@ struct YawWindow {
         float d = std::min(s - start, start + length - s);
         float lo = std::clamp((d - ds) / edge, 0.0f, 1.0f);
         float hi = std::clamp((d + ds) / edge, 0.0f, 1.0f);
-        float peak = std::abs(delta_deg) * kDegToRad / (length * (1 - b));
-        float first = peak * hi * hi * (3 - 2 * hi);
+        float peak = std::abs(delta_deg) * kDegToRad / (length * (1.0f - b));
+        float first = peak * hi * hi * (3.0f - 2.0f * hi);
         if(first < 1e-6f) return;
         g.limit = std::min(g.limit, rate / first);
         // |ψ''| v² + |ψ'| |a| ≤ α。匀转段可把全部余量用于平移加减速。
         float z = std::clamp(0.5f, lo, hi);
-        float second = peak * 6 * z * (1 - z) / edge;
-        float budget = second > 0 ? 0.5f * accel : accel;
+        float second = peak * 6.0f * z * (1.0f - z) / edge;
+        float budget = second > 0.0f ? 0.5f * accel : accel;
         g.accel = std::min(g.accel, budget / first);
-        if(second > 0){
-            g.limit = std::min(g.limit, std::sqrt((accel - first * g.accel) / second));
+        g.brake = std::min(g.brake, budget / first);
+        if(second > 0.0f){
+            const float used_tangential = first * std::max(g.accel, g.brake);
+            g.limit = std::min(g.limit, std::sqrt(std::max(0.0f, accel - used_tangential) / second));
         }
     }
 };
 
-// 先把沿轨分量压到制动上限内；合速度超总限速时优先保留横向纠偏，只削减沿轨分量。
-inline float limitTranslation(float &vx, float &vy, float tx, float ty, float limit){
+// 先把沿轨分量压到上限内；合速度超总限速时优先保留横向纠偏，只削减沿轨分量。
+inline float limitTranslation(float &vx, float &vy, float tx, float ty, float limit,
+                              float max_speed = kMaxChassisSpeed){
     float along = vx * tx + vy * ty;
     float lat = -vx * ty + vy * tx;
     if(along > limit){
         along = limit;
     }
     const float speed_sq = along * along + lat * lat;
-    if(speed_sq > kMaxChassisSpeed * kMaxChassisSpeed){
-        lat = std::clamp(lat, -kMaxChassisSpeed, kMaxChassisSpeed);
-        const float max_along = std::sqrt(std::max(0.0f, kMaxChassisSpeed * kMaxChassisSpeed - lat * lat));
+    if(speed_sq > max_speed * max_speed){
+        lat = std::clamp(lat, -max_speed, max_speed);
+        const float max_along = std::sqrt(std::max(0.0f, max_speed * max_speed - lat * lat));
         along = std::clamp(along, -max_along, max_along);
     }
     vx = along * tx - lat * ty;
     vy = along * ty + lat * tx;
-    return std::clamp(along, 0.0f, limit);
+    return std::clamp(along, 0.0f, std::max(0.0f, limit));
 }
 
 inline float limitYawRate(float requested, float previous, float dt, float max_rate, float max_accel){
@@ -112,50 +111,73 @@ inline float limitYawRate(float requested, float previous, float dt, float max_r
 
 struct Plan {
     static constexpr int kMaxSegments = 256;
-    float speed_sq[kMaxSegments + 1]{}, accel_limit[kMaxSegments + 1]{};
+    float speed_sq[kMaxSegments + 1]{};
+    float brake_sq[kMaxSegments + 1]{};
+    float accel_limit[kMaxSegments + 1]{};
+    float brake_limit[kMaxSegments + 1]{};
+    float node_kappa[kMaxSegments + 1]{};
     float wheel_ratio[kMaxSegments + 1][4]{};
-    float length{}, ds{}, terminal{}, initial{}, margin{}, last_accel{};
+    float length{}, ds{}, terminal{}, initial{}, margin{};
+    float lat_accel_budget{1.6f};
+    float cmd_speed{}, cmd_accel{};
     int count{}, next{};
     float previous_angle[4]{}, previous_slope[4]{}, previous_ratio[4]{};
-    bool ready{}, fallback{};
+    bool ready{};
 
-    void start(float distance, float v0, float end){
+    void start(float distance, float v0, float end, float lat_accel = 1.6f){
         length = distance;
         initial = std::clamp(v0, 0.0f, kMaxChassisSpeed);
-        terminal = std::clamp(end, 0.0f, 0.1f);
+        terminal = std::clamp(end, 0.0f, kMaxChassisSpeed);
+        lat_accel_budget = std::max(0.2f, lat_accel);
         count = std::clamp(int(std::ceil(length / 0.05f)), 2, kMaxSegments);
-        ds = length / count;
+        ds = (length > 0.0f) ? (length / static_cast<float>(count)) : 0.0f;
         next = 0;
         ready = false;
-        last_accel = 0;
-        fallback = false;
+        cmd_speed = initial;
+        cmd_accel = 0.0f;
+        margin = distance;
     }
 
     void node(int i, Geometry g){
-        float c = std::cos(g.yaw), s = std::sin(g.yaw);
-        float tx = c * g.tx + s * g.ty, ty = -s * g.tx + c * g.ty;
+        const float abs_kappa = std::abs(g.kappa);
+        node_kappa[i] = abs_kappa;
+
         float limit = std::min(kMaxChassisSpeed, g.limit);
+        if(abs_kappa > 1e-4f){
+            limit = std::min(limit, std::sqrt(lat_accel_budget / abs_kappa));
+        }
         if(std::abs(g.slope) > 0.001f){
             limit = std::min(limit, g.yaw_rate / std::abs(g.slope));
         }
-        float max_ratio = 1, steer_accel_limit = g.accel;
+
+        const float c = std::cos(g.yaw), s = std::sin(g.yaw);
+        const float tx = c * g.tx + s * g.ty;
+        const float ty = -s * g.tx + c * g.ty;
+
+        float max_ratio = 1.0f;
+        float steer_accel_cap = g.accel;
+        float steer_brake_cap = g.brake;
         for(int j = 0; j < 4; j++){
-            float u = tx - kWheelY[j] * g.slope, v = ty + kWheelX[j] * g.slope;
-            float q = std::sqrt(u * u + v * v);
+            const float u = tx - kWheelY[j] * g.slope;
+            const float v = ty + kWheelX[j] * g.slope;
+            const float q = std::sqrt(u * u + v * v);
             max_ratio = std::max(max_ratio, q);
-            float angle = std::atan2(v, u);
-            float slope = 0;
-            if(i && q > 0.04f && previous_ratio[j] > 0.04f){
+
+            const float angle = std::atan2(v, u);
+            float slope = 0.0f;
+            if(i > 0 && q > 0.04f && previous_ratio[j] > 0.04f && ds > 1e-6f){
                 slope = std::remainder(angle - previous_angle[j], 3.14159265f) / ds;
                 if(std::abs(slope) > 0.001f){
                     limit = std::min(limit, kMaxSteerRate / std::abs(slope));
                 }
-                float angle_second = std::abs(slope - previous_slope[j]) / ds;
+                const float angle_second = std::abs(slope - previous_slope[j]) / ds;
                 if(i > 1 && angle_second > 0.001f){
-                    // 舵向角加速度分给路径几何变化和底盘加减速两部分。
+                    // 解析切线消除了折线拐点噪声，舵角二阶导平滑分配 75% 给几何曲率、25% 给切向加减速
                     limit = std::min(limit, std::sqrt(0.75f * kMaxSteerAccel / angle_second));
                     if(std::abs(slope) > 0.001f){
-                        steer_accel_limit = std::min(steer_accel_limit, 0.25f * kMaxSteerAccel / std::abs(slope));
+                        const float tang_cap = 0.25f * kMaxSteerAccel / std::abs(slope);
+                        steer_accel_cap = std::min(steer_accel_cap, tang_cap);
+                        steer_brake_cap = std::min(steer_brake_cap, tang_cap);
                     }
                 }
             }
@@ -165,25 +187,31 @@ struct Plan {
             previous_ratio[j] = q;
         }
         limit = std::min(limit, kMaxWheelSpeed / max_ratio);
-        accel_limit[i] = steer_accel_limit;
+        accel_limit[i] = steer_accel_cap;
+        brake_limit[i] = steer_brake_cap;
         speed_sq[i] = limit * limit;
     }
 
-    // 按单轮行程积分。两端轮速比取平均值，再乘底盘走过的弧长。
-    void reachable(int from, int to, float bound){
-        float b =
-            std::min(speed_sq[to], speed_sq[from] + 2 * ds * std::min({bound, accel_limit[from], accel_limit[to]}));
+    // 摩擦圆 + 单轮行程双向包络扫描：弯心优先保向心抓地，出弯立即释放满额切向加速度。
+    void reachable(int from, int to, float bound, const float (&node_cap)[kMaxSegments + 1]){
+        const float k_avg = 0.5f * (node_kappa[from] + node_kappa[to]);
+        const float lat_ratio = std::min(0.92f, k_avg * speed_sq[from] / lat_accel_budget);
+        const float friction_scale = std::sqrt(std::max(0.15f, 1.0f - lat_ratio * lat_ratio));
+        const float eff_bound = bound * friction_scale;
+        const float chassis_acc = std::min({eff_bound, node_cap[from], node_cap[to]});
+
+        float b = std::min(speed_sq[to], speed_sq[from] + 2.0f * ds * chassis_acc);
         for(unsigned j = 0; j < 4; j++){
-            float q0 = wheel_ratio[from][j], q1 = wheel_ratio[to][j];
+            const float q0 = wheel_ratio[from][j], q1 = wheel_ratio[to][j];
             if(q1 > 0.001f){
-                b = std::min(b, (q0 * q0 * speed_sq[from] + bound * ds * (q0 + q1)) / (q1 * q1));
+                b = std::min(b, (q0 * q0 * speed_sq[from] + eff_bound * ds * (q0 + q1)) / (q1 * q1));
             }
         }
         speed_sq[to] = b;
     }
 
     template <class Sample> bool extend(Sample geometry, int budget){
-        if(length <= 0){
+        if(length <= 0.0f){
             return false;
         }
         while(next <= count && budget-- > 0){
@@ -194,99 +222,84 @@ struct Plan {
             return false;
         }
         speed_sq[count] = std::min(speed_sq[count], terminal * terminal);
-        // 从终点往前推，保证能减到下一节点的速度。
+        // 后向刹车扫描：保证任何弯道或终点前都能在减速度预算内平顺降到目标速度
         for(int i = count - 1; i >= 0; --i){
-            reachable(i + 1, i, kBrakeAccel);
+            reachable(i + 1, i, kBrakeAccel, brake_limit);
         }
-        // 再从起点往后推，剔除实际加速达不到的速度。
+        for(int i = 0; i <= count; ++i){
+            brake_sq[i] = speed_sq[i];
+        }
+        // 前向加速扫描：从初速出发剔除物理上加不到的速度
         speed_sq[0] = std::min(speed_sq[0], initial * initial);
         for(int i = 1; i <= count; i++){
-            reachable(i - 1, i, kMaxAccel);
+            reachable(i - 1, i, kMaxAccel, accel_limit);
         }
         ready = true;
         return true;
     }
 
-    template <class Sample> void build(float d, float v0, float end, Sample sample){
-        start(d, v0, end);
+    template <class Sample> void build(float d, float v0, float end, Sample sample, float lat_accel = 1.6f){
+        start(d, v0, end, lat_accel);
         extend(sample, kMaxSegments + 1);
     }
 
-    float limit(float pos) const{
+    float sampleTable(const float (&table)[kMaxSegments + 1], float pos) const{
         if(!ready){
-            return 0;
+            return 0.0f;
         }
         if(pos >= length){
-            return std::sqrt(speed_sq[count]);
+            return std::sqrt(std::max(0.0f, table[count]));
         }
-        float f = std::max(0.0f, pos / ds);
-        int i = std::min(count - 1, int(f));
-        return std::sqrt(std::max(0.0f, speed_sq[i] + (speed_sq[i + 1] - speed_sq[i]) * (f - i)));
+        const float f = std::max(0.0f, pos / ds);
+        const int i = std::min(count - 1, int(f));
+        return std::sqrt(std::max(0.0f, table[i] + (table[i + 1] - table[i]) * (f - static_cast<float>(i))));
     }
 
-    float ceiling(float pos) const{
-        return std::min(limit(pos), safeSpeed(length - pos + stopDistance(terminal)));
+    float limit(float pos) const{
+        return sampleTable(speed_sq, pos);
     }
 
-    float forwardLimit(float pos, float speed, float uncertainty = 0.0f) const{
-        float d = std::max(0.0f, length - pos) + stopDistance(terminal);
-        float v = std::max(0.0f, speed);
-        if(stopDistance(v) > d + kBrakeOverrunMargin || d <= 0){
-            return 0;
-        }
-        float safe = safeSpeed(d);
-        // 接近制动边界时连续修正速度，避免反复切换巡航和停车。
-        float desired = std::max(0.0f, safe - uncertainty);
-        float feed = kBrakeAccel * desired / (safe + kBrakeAccel * kBrakeDelay);
-        float bound = std::clamp(desired + kForwardFeedbackGain * (desired - v) - feed * kSpeedResponseTime, 0.0f, safe);
-        return std::min(bound,
-                        limit(pos + std::max(0.015f, v * kSpeedResponseTime + 0.5f * kMaxAccel * kSpeedResponseTime *
-                                                                                 kSpeedResponseTime)));
+    float brakeLimit(float pos) const{
+        return sampleTable(brake_sq, pos);
     }
 
-    // 每 20 ms 枚举 11 个首步加速度，后续按速度表推演，共预测 16 步。
-    float control(float pos, float speed, float uncertainty){
-        constexpr float dt = 0.02f;
-        float v0 = std::max(0.0f, speed);
-        float left = std::max(0.0f, length - pos);
-        margin = left + stopDistance(terminal) - stopDistance(v0 + uncertainty);
-        float upper = forwardLimit(pos, v0, uncertainty);
-        if(!ready || left <= 0 || upper <= 0){
-            last_accel = -kBrakeAccel;
-            return 0;
+    float localAccelLimit(float pos) const{
+        if(!ready || length <= 0.0f) return kMaxAccel;
+        const int i = std::clamp(int(pos / ds + 0.5f), 0, count);
+        const float lat_ratio = std::min(0.92f, node_kappa[i] * cmd_speed * cmd_speed / lat_accel_budget);
+        const float friction_scale = std::sqrt(std::max(0.15f, 1.0f - lat_ratio * lat_ratio));
+        return std::min(kMaxAccel * friction_scale, accel_limit[i]);
+    }
+
+    // 1 kHz 在线速度输出：前向空间窗口破除 s=0 静止死锁，后向制动前瞻抵消延迟，时间域限 Jerk/Accel 平滑
+    float step(float pos, float dt){
+        if(!ready || length <= 0.0f){
+            cmd_speed = 0.0f;
+            cmd_accel = 0.0f;
+            margin = 0.0f;
+            return 0.0f;
         }
-        float best_cost = 1e20f, best_accel = 0;
-        fallback = true;
-        for(int j = -5; j <= 5; ++j){
-            float a = std::clamp(last_accel + j * 0.2f * kMaxJerk * dt, -kBrakeAccel, kMaxAccel);
-            float first_accel = a, v = v0, p = pos, cost = 0;
-            for(int k = 0; k < 16; k++){
-                float goal = ceiling(p + std::max(0.01f, v * dt));
-                if(k){
-                    float next = ceiling(p + std::max(0.01f, v * dt) + v * kEnvelopeFeedDt);
-                    float feed = std::min(0.0f, (next - goal) / kEnvelopeFeedDt);
-                    float desired = std::clamp(feed + (goal - v) / kSpeedResponseTime, -kBrakeAccel, kMaxAccel);
-                    a += std::clamp(desired - a, -kMaxJerk * dt, kMaxJerk * dt);
-                }
-                float next_speed = std::max(0.0f, v + a * dt);
-                p += (next_speed + v) * 0.5f * dt;
-                v = next_speed;
-                float err = v - goal;
-                float brake_excess = std::max(0.0f, stopDistance(v) - stopDistance(terminal) - (length - p));
-                cost += (err > 0 ? kMpcOverWeight : kMpcUnderWeight) * err * err + kMpcAccelWeight * a * a +
-                        kMpcBrakeExcessWeight * brake_excess * brake_excess - kMpcSpeedReward * v;
-            }
-            if(cost < best_cost){
-                best_cost = cost;
-                best_accel = first_accel;
-                fallback = false;
-            }
+        const float clamped_dt = std::clamp(dt, 0.0002f, 0.02f);
+        const float s_now = std::clamp(pos, 0.0f, length);
+        const float tau = std::max(0.02f, kSpeedResponseTime);
+
+        const float s_brake = std::min(length, s_now + cmd_speed * kBrakeDelay);
+        const float a_avail = localAccelLimit(s_now);
+        const float s_forward = std::min(length, s_now + std::max(0.08f, cmd_speed * tau + 0.5f * a_avail * tau * tau));
+        const float v_env = std::min({brakeLimit(s_now), brakeLimit(s_brake), limit(s_forward)});
+
+        const float a_des = std::clamp((v_env - cmd_speed) / tau, -kBrakeAccel, a_avail);
+        cmd_accel += std::clamp(a_des - cmd_accel, -kMaxJerk * clamped_dt, kMaxJerk * clamped_dt);
+
+        float next_v = std::max(0.0f, cmd_speed + cmd_accel * clamped_dt);
+        if(next_v > v_env){
+            // 入弯或接近终点包络下降时严格贴合空间制动包络，杜绝斜坡惯性超速
+            cmd_accel = std::clamp((v_env - cmd_speed) / clamped_dt, -kBrakeAccel * 1.5f, a_avail);
+            next_v = v_env;
         }
-        // 速度表只给上限。提前制动时不允许再被巡航目标拉高。
-        const float command = std::clamp(v0 + best_accel * kSpeedResponseTime, 0.0f, upper);
-        // 限幅可能改变首步，下一拍从本层实际输出对应的加速度开始。
-        last_accel = std::clamp((command - v0) / kSpeedResponseTime, -kBrakeAccel, kMaxAccel);
-        return command;
+        cmd_speed = next_v;
+        margin = std::max(0.0f, length - s_now) + stopDistance(terminal) - stopDistance(cmd_speed);
+        return cmd_speed;
     }
 };
 } // namespace motion

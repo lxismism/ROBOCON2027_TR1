@@ -21,9 +21,9 @@ struct CanDevice {
     bool is_extid_;
     CanDevice(CanBus*, uint32_t id, bool ext, uint32_t, bool): id_(id), is_extid_(ext) {}
     bool isOffline() const { return tick - last > 10; }
-    virtual bool buildTx(uint8_t*) = 0;
-    virtual void onRx(const uint8_t*, uint8_t) = 0;
-    virtual bool matchRx(const FDCAN_RxHeaderTypeDef&) const = 0;
+    virtual bool buildTx(uint8_t*){ return false; }
+    virtual void onRx(const uint8_t*, uint8_t){}
+    virtual bool matchRx(const FDCAN_RxHeaderTypeDef&) const{ return false; }
 };
 inline unsigned irq_mask = 0;
 inline unsigned __get_PRIMASK(){ return irq_mask; }
@@ -39,15 +39,33 @@ inline TestClock *DWT = &clock_source;
 inline float DWT_GetDeltaT(uint32_t *){ return 0.001f; }
 """
 
+GPIO = r"""#pragma once
+#include <cstdint>
+struct GPIO_TypeDef {};
+constexpr uint8_t GPIO_PIN_RESET = 0;
+constexpr uint8_t GPIO_PIN_SET = 1;
+inline uint8_t HAL_GPIO_ReadPin(GPIO_TypeDef*, uint16_t){ return GPIO_PIN_SET; }
+"""
+
 TEST = r"""#include "speed_plan.hpp"
 #include "odometry.hpp"
+#include "hermite_path.hpp"
+#include "chassis_solution.hpp"
 #include "MotorBase.hpp"
 #include "vescMotor.hpp"
 #include <cassert>
 #include <cstdio>
 
+PhotoGate chassis_photogate1(nullptr, 0);
+PhotoGate chassis_photogate2(nullptr, 0);
+PhotoGate chassis_photogate3(nullptr, 0);
+PhotoGate chassis_photogate4(nullptr, 0);
+std::array<PhotoGate*, kWheelNum> chassis_photogates{
+    &chassis_photogate1, &chassis_photogate2, &chassis_photogate3, &chassis_photogate4
+};
+
 static motion::Geometry straight(float){
-    return {1, 0, 0, 0, 2};
+    return {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 4.0f};
 }
 
 static void testVescTx(){
@@ -73,30 +91,93 @@ static void testVescTx(){
 static void testSteering(){
     MotorBase motor;
     motor.deg_with_speed_init(1, 0, 0, 20000, 0, 0, 0, 15, 0, 0, 2800, 0, 0, 1, 2800);
+    irq_mask = 1;
     motor.setDegWithSpeed(90, 2800);
     motor.computeOutput();
+    assert(irq_mask == 1);
     assert(motor.getDegPid().Ref > 0 && motor.getDegPid().Ref < .01f);
-
-    motion::Slew slew{};
-    for(float target : {45.f, -45.f, 45.f}){
-        for(int i = 0; i < 600; ++i){
-            const float previous = slew.rate;
-            slew.advance(slew.position, target, .001f);
-            assert(std::abs(slew.rate - previous) <= motion::kMaxSteerAccel / motion::kDegToRad * .001f + .001f);
-            assert(std::abs(slew.rate) <= motion::kMaxSteerRate / motion::kDegToRad + .001f);
-            motor.setDegTrajectory(slew.position, slew.rate);
-            motor.computeOutput();
-            assert(motor.getDegPid().Ref == slew.position);
-            const float correction = std::abs(slew.position) < 1 ? 0 : 15 * slew.position;
-            assert(std::abs(motor.getSpeedPid().Ref - (correction + slew.rate)) < .001f);
-        }
-        assert(std::abs(target - slew.position) < .01f);
-    }
-    irq_mask = 1;
-    motor.setDegTrajectory(0, 0);
-    motor.computeOutput();
-    assert(irq_mask == 1 && motor.getSpeedPid().Ref == 0);
     irq_mask = 0;
+}
+
+static void testHermiteAnalytic(){
+    // 近似四分之一圆弧 R=1m: (0,0)->(1,1)，切线 (k,0)->(0,k)，k ≈ 4*(sqrt(2)-1)/3 * 1.57
+    HermitePath path{};
+    const HermitePath::Point pts[2] = {{0.0f, 0.0f}, {1.0f, 1.0f}};
+    const HermitePath::Direction dirs[2] = {{1.57f, 0.0f}, {0.0f, 1.57f}};
+    path.setPath(pts, dirs, 2U);
+    assert(path.isValid());
+    assert(path.getTotalLength() > 1.50f && path.getTotalLength() < 1.65f);
+
+    // 验证解析切线单位模长、连续无跳变，以及左拐曲率 > 0
+    auto prev = path.sample(0.0f);
+    for(int i = 1; i <= 150; ++i){
+        const float s = path.getTotalLength() * (i / 150.0f);
+        const auto cur = path.sample(s);
+        const float norm = std::hypot(cur.tx, cur.ty);
+        assert(std::abs(norm - 1.0f) < 1e-4f);
+        assert(cur.kappa > 0.4f && cur.kappa < 1.6f);
+        // 相邻 ~1cm 采样切线夹角必须连续微变（无 2cm 折线阶跃）
+        const float dtheta = std::abs(std::atan2(prev.tx * cur.ty - prev.ty * cur.tx,
+                                                 prev.tx * cur.tx + prev.ty * cur.ty));
+        assert(dtheta < 0.025f);
+        prev = cur;
+    }
+
+    // 验证连续正交投影（毫米级单调连续，不再每 2cm 阶梯跳变）
+    float last_proj = -1.0f;
+    for(int mm = 0; mm <= 50; ++mm){
+        const auto p = path.sample(0.30f + mm * 0.001f);
+        const float proj = path.project(p.x - 0.03f * p.ty, p.y + 0.03f * p.tx);
+        assert(proj > last_proj);
+        assert(std::abs(proj - (0.30f + mm * 0.001f)) < 0.003f);
+        last_proj = proj;
+    }
+}
+
+static void testWheelHysteresisAndCoord(){
+    C620Motor dir0(nullptr, 0x201, false, 0x200, false, 8.0f);
+    C620Motor dir1(nullptr, 0x202, false, 0x200, false, 8.0f);
+    C620Motor dir2(nullptr, 0x203, false, 0x200, false, 8.0f);
+    C620Motor dir3(nullptr, 0x204, false, 0x200, false, 8.0f);
+    VESCMotor drv0(nullptr, 101), drv1(nullptr, 102), drv2(nullptr, 103), drv3(nullptr, 104);
+
+    SteerWheel sw{};
+    sw.init(&dir0, &drv0, &chassis_photogate1, 0, {-75.0f, 105.0f});
+    sw.updateWheelState();
+
+    // ±95° 换向滞回：92° 不翻转，97° 翻转，回落到 90° 仍保持反向不抽搐，回落到 80° 才翻回正向
+    Velocity_t cmd{92.0f, 1.0f};
+    sw.updateDirection(cmd, true);
+    assert(cmd.speed > 0.0f && std::abs(cmd.dir_deg - 92.0f) < 1e-3f);
+
+    cmd = {97.0f, 1.0f};
+    sw.updateDirection(cmd, true);
+    assert(cmd.speed < 0.0f && std::abs(cmd.dir_deg - (-83.0f)) < 1e-3f);
+
+    cmd = {90.0f, 1.0f};
+    sw.updateDirection(cmd, true);
+    assert(cmd.speed < 0.0f && std::abs(cmd.dir_deg - (-90.0f)) < 1e-3f);
+
+    cmd = {80.0f, 1.0f};
+    sw.updateDirection(cmd, true);
+    assert(cmd.speed > 0.0f && std::abs(cmd.dir_deg - 80.0f) < 1e-3f);
+
+    // 瞬心极低速保向：穿过零点反向时舵角保持不动，速度平滑变号
+    cmd = {0.0f, 0.5f};
+    sw.updateDirection(cmd, true);
+    assert(std::abs(cmd.dir_deg) < 1e-3f);
+
+    cmd = {180.0f, 0.015f};
+    sw.updateDirection(cmd, true);
+    assert(std::abs(cmd.dir_deg) < 1e-3f && cmd.speed < 0.0f);
+
+    // 四轮统一余弦协调：大角度起步(Y向 90°)而四轮当前在 0° 时，四轮驱动先同步压到 0，绝不歪推
+    SteerChassis chassis({&dir0, &dir1, &dir2, &dir3}, {&drv0, &drv1, &drv2, &drv3});
+    pub_imu_data imu{};
+    chassis.updateChassisState(imu);
+    chassis.run({0.0f, 1.2f, 0.0f});
+    assert(std::abs(drv0.getRefDegSpeed()) < 1e-2f);
+    assert(std::abs(drv1.getRefDegSpeed()) < 1e-2f);
 }
 
 static void testRadarTimeout(){
@@ -154,7 +235,7 @@ static void testPathYaw(){
     for(auto curve : {yaw, motion::YawWindow{.203f, .035f, 0, 90}, motion::YawWindow{0, 0, 90, 0}}){
         motion::Plan plan{};
         plan.build(3, 0, 0, [&](float s){
-            motion::Geometry g{1, 0, curve.angle(s) * motion::kDegToRad, curve.slope(s), 2};
+            motion::Geometry g{1, 0, 0, curve.angle(s) * motion::kDegToRad, curve.slope(s), 2};
             curve.constrain(g, s, plan.ds, 180 * motion::kDegToRad, 720 * motion::kDegToRad);
             return g;
         });
@@ -171,38 +252,49 @@ static void testPathYaw(){
     }
 }
 
+static void testHighSpeed3MpsTier(){
+    // 验证从默认 1.5 m/s 首测档切换到 3.0 m/s 冲刺档时，空间包络与 1kHz 斜坡均可平滑加速并准时刹停
+    const float saved_speed = motion::kMaxChassisSpeed;
+    const float saved_accel = motion::kMaxAccel;
+    const float saved_brake = motion::kBrakeAccel;
+
+    struct Tier { float vmax, amax, bmax; };
+    for(const Tier t : {Tier{1.5f, 2.6f, 1.6f}, Tier{3.0f, 4.5f, 2.8f}}){
+        const float vmax = t.vmax, amax = t.amax, bmax = t.bmax;
+        motion::kMaxChassisSpeed = vmax;
+        motion::kMaxAccel = amax;
+        motion::kBrakeAccel = bmax;
+
+        motion::Plan plan{};
+        plan.build(4.5f, 0.0f, 0.0f, straight, 1.8f);
+        float s = 0.0f, v = 0.0f, peak_v = 0.0f;
+        for(int ms = 0; ms < 6000; ++ms){
+            const float ref = plan.step(s, 0.001f);
+            const float a = std::clamp((ref - v) / 0.06f, -bmax * 1.2f, amax * 1.2f);
+            v = std::max(0.0f, v + 0.001f * a);
+            s += 0.001f * v;
+            peak_v = std::max(peak_v, v);
+        }
+        std::printf("tier=%.1f peak=%.3f stop_s=%.3f end_v=%.4f\n", vmax, peak_v, s, v);
+        std::fflush(stdout);
+        assert(peak_v > vmax * 0.92f && peak_v <= vmax + 0.02f);
+        assert(s <= 4.52f && s >= 4.35f && v < 0.02f);
+    }
+
+    motion::kMaxChassisSpeed = saved_speed;
+    motion::kMaxAccel = saved_accel;
+    motion::kBrakeAccel = saved_brake;
+}
+
 int main(){
     testVescTx();
-    testPathYaw();
-    testRadarTimeout();
     testSteering();
-    motion::Plan plan{};
-    plan.build(5, 0, 0, straight);
-    assert(plan.control(0, 0, 0) > 0);
-
-    // 上一拍制动，下一拍测得车速偏低，jerk 约束仍要求减速。
-    plan.last_accel = -motion::kBrakeAccel;
-    const float speed = std::min(1.5f, motion::kMaxChassisSpeed);
-    const float cmd = plan.control(2, speed, 0);
-    std::printf("speed=%f accel=%f cmd=%f\n", speed, plan.last_accel, cmd);
-    std::fflush(stdout);
-    assert(plan.last_accel < 0 && cmd < speed);
-    assert(std::abs(cmd - (speed + plan.last_accel * motion::kSpeedResponseTime)) < 1e-5f);
-    assert(plan.control(4.9f, 2, 0) == 0);
-    assert(plan.control(5, 0, 0) == 0);
-
-    // 1 ms 执行、20 ms 重算，验证完整起步、制动和停车。
-    plan.build(3.41f, 0, 0, straight);
-    float s = 0, v = 0, ref = 0;
-    for(int ms = 0; ms < 6000; ++ms){
-        if(ms % 20 == 0) ref = plan.control(s, v, .05f);
-        const float limit = plan.forwardLimit(s, v, .05f);
-        float a = std::clamp((std::min(ref, limit) - v) / .08f, -2.5f, 3.5f);
-        v += .001f * a;
-        s += .001f * v;
-    }
-    std::printf("stop=%f v=%f\n", s, v);
-    assert(std::abs(s - 3.41f) < .05f && v < .01f);
+    testHermiteAnalytic();
+    testWheelHysteresisAndCoord();
+    testRadarTimeout();
+    testPathYaw();
+    testHighSpeed3MpsTier();
+    std::puts("ALL CHASSIS TESTS PASSED");
 }
 """
 
@@ -211,22 +303,33 @@ def main():
     work = ROOT / "build" / f"control-{uuid4().hex}"
     work.mkdir(parents=True)
     try:
-        for name, source in (("Canbus.hpp", CAN), ("bsp_dwt.h", CLOCK), ("test.cpp", TEST)):
+        for name, source in (
+            ("Canbus.hpp", CAN),
+            ("bsp_dwt.h", CLOCK),
+            ("gpio.h", GPIO),
+            ("stm32h7xx_hal.h", '#pragma once\n#include "Canbus.hpp"\n'),
+            ("test.cpp", TEST),
+        ):
             (work / name).write_text(source, encoding="utf-8")
         if not (work / "CanBus.hpp").exists():
             (work / "CanBus.hpp").write_text('#include "Canbus.hpp"\n', encoding="utf-8")
 
-        includes = [work, "APP/chassis_task", MOTOR, "Module/motor/vescMotor", PID, MIT, "Algorithm/planner", "Algorithm/math_utils"]
+        includes = [
+            work, "APP/chassis_task", MOTOR, "Module/motor/djiMotor", "Module/motor/vescMotor",
+            "Module/gpio_device", "Module/topics", "Module/rm_pocket",
+            PID, MIT, "Algorithm/planner", "Algorithm/math_utils",
+        ]
         exe = work / "test.exe"
         subprocess.run([
-            "g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+            "g++", "-std=c++17", "-DTR1_STUDIO_SIM", "-Wall", "-Wextra", "-Werror",
             *(f"-I{path}" for path in includes),
-            work / "test.cpp", MOTOR / "MotorBase.cpp", PID / "pid_controller.cpp",
+            work / "test.cpp", "APP/chassis_task/chassis_solution.cpp",
+            MOTOR / "MotorBase.cpp", PID / "pid_controller.cpp",
             MIT / "mit_controller.cpp", "-o", exe,
         ], cwd=ROOT, check=True)
         subprocess.run([exe], cwd=work, check=True)
     finally:
-        for name in ("Canbus.hpp", "CanBus.hpp", "bsp_dwt.h", "test.cpp", "test.exe"):
+        for name in ("Canbus.hpp", "CanBus.hpp", "bsp_dwt.h", "gpio.h", "stm32h7xx_hal.h", "test.cpp", "test.exe"):
             (work / name).unlink(missing_ok=True)
         work.rmdir()
 

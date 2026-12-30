@@ -117,6 +117,8 @@ public:
         edge_at_zero_ = edge_at_zero;
     }
     void setVelocity(Velocity_t target);
+    float updateDirection(Velocity_t &io_target, bool chassis_moving);
+    void applyDriveSpeed(float wheel_speed_mps);
     void stop(void);                 // 原地保持：舵轮锁住当前角度，驱动轮零速
     void homing(void);
     void fillHomingDebug(volatile HomingWheelDbg &out);
@@ -180,6 +182,10 @@ private:
     Velocity_t current_velocity_{};
 
     float wheel_sum_deg_{0.0f};
+    float hold_dir_deg_{0.0f};
+    bool reverse_{false};
+    bool holding_{false};
+    bool hold_inited_{false};
 
     void updateDirDeg(){
         wheel_sum_deg_ = feedback.sum_deg / kWheelDirReduction;
@@ -266,11 +272,10 @@ private:
         std::atan2(motion::kWheelX[2], -motion::kWheelY[2])*kRadToDeg,
         std::atan2(motion::kWheelX[3], -motion::kWheelY[3])*kRadToDeg
     };
-    uint32_t run_time_{}, consumed_seq_[4]{}, sample_seq_[4]{}, batch_ms_{};
+    uint32_t run_time_{};
+    float last_raw_dir_[kWheelNum]{};
     void snapshot();
     static constexpr std::array<float, 4> kDriveSign{1.0f, 1.0f, 1.0f, -1.0f}; //由于机械安装问题，每个轮子正转方向可能不一样，这个符号表以测试结果为准
-
-    static constexpr float kWheelMaxSpeed = motion::kMaxWheelSpeed;   //最大轮速，这个跟限制底盘最大移动速度不是一回事，它是为了避免解算时算出的单个轮子速度超过电机物理极限设计的
 
     SteerWheel steerwheels_[kWheelNum]{};
     Velocity_t velocitys_[kWheelNum]{};
@@ -301,11 +306,11 @@ private:
             }
         }
 
-        if(max_speed < kWheelMaxSpeed){
+        if(max_speed < motion::kMaxWheelSpeed){
             return;
         }
 
-        const float scale = kWheelMaxSpeed / max_speed;
+        const float scale = motion::kMaxWheelSpeed / max_speed;
         for(uint8_t i = 0; i < kWheelNum; ++i){
             velocitys_[i].speed *= scale;
         }
@@ -318,7 +323,9 @@ private:
         cur_world_pose_.x = 0.0f;
         cur_world_pose_.y = 0.0f;
         cur_world_pose_.yaw_deg = 0.0f;
-        estimate={};wheel_valid=false;
+        estimate = {};
+        wheel_valid = false;
+        drive_feedback_valid = false;
     }
 
 };
