@@ -179,6 +179,11 @@ struct Plan {
                         steer_accel_cap = std::min(steer_accel_cap, tang_cap);
                         steer_brake_cap = std::min(steer_brake_cap, tang_cap);
                     }
+                } else if(std::abs(slope) > 0.001f){
+                    // 恒曲率段无几何二阶项占用，全部舵角加速度预算可用于切向加减速
+                    const float tang_cap = kMaxSteerAccel / std::abs(slope);
+                    steer_accel_cap = std::min(steer_accel_cap, tang_cap);
+                    steer_brake_cap = std::min(steer_brake_cap, tang_cap);
                 }
             }
             wheel_ratio[i][j] = q;

@@ -1,11 +1,11 @@
 /**
  * @file hermite_path.hpp
  * @author Tim (2055144074@qq.com)
- * @brief Hermite 路径：支持 2~8 个控制点（1~7 段）
- *        可用现成多项式系数或点位+方向向量建表
- *        弧长反查表 + 三次多项式解析求值，提供连续切线、解析曲率与连续正交投影
- * @version 0.3
- * @date 2026-12-30
+ * @brief 保形 G² 五次 Hermite 路径：支持 2~8 个控制点（1~7 段）
+ *        保留原切向方向与模长及切向二阶导，内部节点法向二阶导均值平滑以实现曲率连续，
+ *        同时兼容旧 8 系数三次 setCoef，提供弧长反查表、解析曲率与局部窗口连续正交投影
+ * @version 0.4
+ * @date 2026-12-31
  *
  * @copyright Copyright (c) 2026
  *
@@ -41,7 +41,7 @@ public:
         float kappa;    // 解析有符号曲率 (1/m，左拐为正)
     };
 
-    // 用现成的多项式系数建表：coef[i] = {ax3, ax2, ax1, ax0, ay3, ay2, ay1, ay0}
+    // 兼容旧 8 系数三次多项式建表：coef[i] = {ax3, ax2, ax1, ax0, ay3, ay2, ay1, ay0}
     void setCoef(const float (&coef)[kMaxSegNum][8], uint8_t seg_num){
         if(seg_num == 0U || seg_num > kMaxSegNum){
             clear();
@@ -50,15 +50,25 @@ public:
 
         seg_num_ = seg_num;
         for(uint8_t i = 0U; i < seg_num_; ++i){
-            for(uint8_t j = 0U; j < 8U; ++j){
-                coef_[i][j] = coef[i][j];
-            }
+            coef_[i][0] = 0.0f;
+            coef_[i][1] = 0.0f;
+            coef_[i][2] = coef[i][0];
+            coef_[i][3] = coef[i][1];
+            coef_[i][4] = coef[i][2];
+            coef_[i][5] = coef[i][3];
+
+            coef_[i][6] = 0.0f;
+            coef_[i][7] = 0.0f;
+            coef_[i][8] = coef[i][4];
+            coef_[i][9] = coef[i][5];
+            coef_[i][10] = coef[i][6];
+            coef_[i][11] = coef[i][7];
         }
 
         init();
     }
 
-    // 用点位和方向向量算系数再建表：point_num 取 2~8，directions 是每个点处的切线向量
+    // 用点位和方向向量构造保形 G² 五次 Hermite 路径：point_num 取 2~8
     void setPath(const Point *points, const Direction *directions, uint8_t point_num){
         if(points == nullptr || directions == nullptr ||
            point_num < 2U || point_num > (kMaxSegNum + 1U)){
@@ -67,8 +77,46 @@ public:
         }
 
         seg_num_ = point_num - 1U;
+        Point a0[kMaxSegNum]{};
+        Point a1[kMaxSegNum]{};
         for(uint8_t i = 0U; i < seg_num_; ++i){
-            calcCoef(points[i], directions[i], points[i + 1U], directions[i + 1U], coef_[i]);
+            const Point &p0 = points[i];
+            const Direction &t0 = directions[i];
+            const Point &p1 = points[i + 1U];
+            const Direction &t1 = directions[i + 1U];
+            a0[i] = {
+                6.0f * (p1.x - p0.x) - 4.0f * t0.x - 2.0f * t1.x,
+                6.0f * (p1.y - p0.y) - 4.0f * t0.y - 2.0f * t1.y
+            };
+            a1[i] = {
+                -6.0f * (p1.x - p0.x) + 2.0f * t0.x + 4.0f * t1.x,
+                -6.0f * (p1.y - p0.y) + 2.0f * t0.y + 4.0f * t1.y
+            };
+        }
+
+        // 内部节点保留各自切向二阶导以保形，仅抹平法向二阶导实现严格 G² 曲率连续
+        for(uint8_t i = 1U; i < seg_num_; ++i){
+            const Direction &ti = directions[i];
+            const float norm = std::sqrt(ti.x * ti.x + ti.y * ti.y);
+            if(norm <= 1e-6f) continue;
+
+            const float ux = ti.x / norm;
+            const float uy = ti.y / norm;
+            const float nx = -uy;
+            const float ny = ux;
+            const float n_left = a1[i - 1U].x * nx + a1[i - 1U].y * ny;
+            const float n_right = a0[i].x * nx + a0[i].y * ny;
+            const float n_avg = 0.5f * (n_left + n_right);
+            const float t_left = a1[i - 1U].x * ux + a1[i - 1U].y * uy;
+            const float t_right = a0[i].x * ux + a0[i].y * uy;
+
+            a1[i - 1U] = {t_left * ux + n_avg * nx, t_left * uy + n_avg * ny};
+            a0[i] = {t_right * ux + n_avg * nx, t_right * uy + n_avg * ny};
+        }
+
+        for(uint8_t i = 0U; i < seg_num_; ++i){
+            calcQuinticCoef(points[i], directions[i], a0[i],
+                            points[i + 1U], directions[i + 1U], a1[i], coef_[i]);
         }
 
         init();
@@ -125,22 +173,23 @@ public:
         ret.x = evalX(seg, u);
         ret.y = evalY(seg, u);
 
-        float dx = evalDx(seg, u);
-        float dy = evalDy(seg, u);
+        float u_eval = u;
+        float dx = evalDx(seg, u_eval);
+        float dy = evalDy(seg, u_eval);
         float speed_u = std::sqrt(dx * dx + dy * dy);
         if(speed_u <= 1e-6f){
-            // 端点零切线退化保护：向段内微移取值
-            const float u_safe = std::clamp(u, 1e-3f, 0.999f);
-            dx = evalDx(seg, u_safe);
-            dy = evalDy(seg, u_safe);
+            // 端点零切线退化保护：一二阶导统一向段内微移取值
+            u_eval = std::clamp(u, 1e-3f, 0.999f);
+            dx = evalDx(seg, u_eval);
+            dy = evalDy(seg, u_eval);
             speed_u = std::sqrt(dx * dx + dy * dy);
         }
 
         if(speed_u > 1e-6f){
             ret.tx = dx / speed_u;
             ret.ty = dy / speed_u;
-            const float ddx = evalDdx(seg, u);
-            const float ddy = evalDdy(seg, u);
+            const float ddx = evalDdx(seg, u_eval);
+            const float ddy = evalDdy(seg, u_eval);
             ret.kappa = (dx * ddy - dy * ddx) / (speed_u * speed_u * speed_u);
         } else {
             const float chord_x = evalX(seg, 1.0f) - evalX(seg, 0.0f);
@@ -154,53 +203,45 @@ public:
         return ret;
     }
 
-    // 返回 (x,y) 在路径上的连续最近点弧长（相邻折线段正交投影插值，消除 2 cm 阶梯跳变）
+    // 全局连续正交投影（保留给离线/无先验进度场景）
     float project(float x, float y) const {
         if(point_num_ == 0U) return 0.0f;
         if(point_num_ == 1U) return points_[0].s;
+        return projectRange(x, y, 0U, static_cast<uint16_t>(point_num_ - 1U), 0.0f, total_length_);
+    }
 
-        float best_d2 = 1.0e18f;
-        uint16_t best_i = 0U;
+    // 围绕 hint_s 的局部窗口连续正交投影，防止 U 形回环或定位毛刺跨段误跳并被单向进度锁死
+    float project(float x, float y, float hint_s,
+                  float back_window = 0.3f, float forward_window = 1.5f) const {
+        if(point_num_ == 0U) return 0.0f;
+        if(point_num_ == 1U) return points_[0].s;
 
-        for(uint16_t i = 0U; i < point_num_; ++i){
-            const float dx = points_[i].x - x;
-            const float dy = points_[i].y - y;
-            const float d2 = dx * dx + dy * dy;
-            if(d2 < best_d2){
-                best_d2 = d2;
-                best_i = i;
-            }
+        const float s_center = std::clamp(hint_s, 0.0f, total_length_);
+        const float s_min = std::max(0.0f, s_center - std::max(0.0f, back_window));
+        const float s_max = std::min(total_length_, s_center + std::max(0.0f, forward_window));
+
+        // 在单调弧长表上二分定位覆盖 [s_min, s_max] 的索引范围
+        uint16_t lo_idx = 0U;
+        uint16_t hi_search = static_cast<uint16_t>(point_num_ - 1U);
+        while(lo_idx < hi_search){
+            const uint16_t mid = static_cast<uint16_t>((lo_idx + hi_search + 1U) >> 1U);
+            if(points_[mid].s <= s_min){ lo_idx = mid; } else { hi_search = static_cast<uint16_t>(mid - 1U); }
         }
 
-        float best_s = points_[best_i].s;
-        const uint16_t start_seg = (best_i > 0U) ? static_cast<uint16_t>(best_i - 1U) : 0U;
-        const uint16_t end_seg = (best_i + 1U < point_num_) ? best_i : static_cast<uint16_t>(point_num_ - 2U);
-
-        for(uint16_t i = start_seg; i <= end_seg; ++i){
-            const PathPoint &a = points_[i];
-            const PathPoint &b = points_[i + 1U];
-            const float abx = b.x - a.x;
-            const float aby = b.y - a.y;
-            const float ab2 = abx * abx + aby * aby;
-            if(ab2 <= 1e-10f) continue;
-
-            const float t = std::clamp(((x - a.x) * abx + (y - a.y) * aby) / ab2, 0.0f, 1.0f);
-            const float px = a.x + abx * t - x;
-            const float py = a.y + aby * t - y;
-            const float d2 = px * px + py * py;
-            if(d2 < best_d2){
-                best_d2 = d2;
-                best_s = a.s + (b.s - a.s) * t;
-            }
+        uint16_t lo_search = lo_idx;
+        uint16_t hi_idx = static_cast<uint16_t>(point_num_ - 1U);
+        while(lo_search < hi_idx){
+            const uint16_t mid = static_cast<uint16_t>((lo_search + hi_idx) >> 1U);
+            if(points_[mid].s >= s_max){ hi_idx = mid; } else { lo_search = static_cast<uint16_t>(mid + 1U); }
         }
 
-        return best_s;
+        return projectRange(x, y, lo_idx, hi_idx, s_min, s_max);
     }
 
 private:
 
-    static constexpr uint8_t kArcLutBins = 64U;       // 每段弧长反查表区间数（1024 / 64 = 16 步一格）
-    static constexpr uint16_t kDensePerSeg = 1024U;   // 每段密采样次数，用于积分弧长
+    static constexpr uint8_t kArcLutBins = 64U;       // 每段弧长反查表区间数（512 / 64 = 8 步一格）
+    static constexpr uint16_t kDensePerSeg = 512U;    // 每段密采样次数，用于积分弧长
     static constexpr float kArcStep = 0.02f;          // 投影粗定位采样间隔，单位 m
     static constexpr uint16_t kMaxPointNum = 1600U;
 
@@ -210,7 +251,7 @@ private:
         float s;
     };
 
-    float coef_[kMaxSegNum][8]{};
+    float coef_[kMaxSegNum][12]{};                    // 每段 {ax5..ax0, ay5..ay0}
     float seg_arc_[kMaxSegNum][kArcLutBins + 1U]{};   // ~1.8 KB，精确映射 s -> u
     uint8_t seg_num_{};
 
@@ -219,42 +260,99 @@ private:
     float total_length_{};
     float point_s_[kMaxSegNum + 1U]{};
 
-    // 由两端点 a、b 和两处切线 m0、m1 算一段三次式的系数
-    static void calcCoef(const Point &a, const Direction &m0,
-                         const Point &b, const Direction &m1, float *coef){
-        coef[0] =  2.0f * a.x + m0.x - 2.0f * b.x + m1.x;        // u³
-        coef[1] = -3.0f * a.x - 2.0f * m0.x + 3.0f * b.x - m1.x; // u²
-        coef[2] = m0.x;                                          // u
-        coef[3] = a.x;                                           // 常数
+    float projectRange(float x, float y, uint16_t lo_idx, uint16_t hi_idx,
+                       float s_min, float s_max) const {
+        if(lo_idx >= hi_idx){
+            return std::clamp(points_[lo_idx].s, s_min, s_max);
+        }
 
-        coef[4] =  2.0f * a.y + m0.y - 2.0f * b.y + m1.y;
-        coef[5] = -3.0f * a.y - 2.0f * m0.y + 3.0f * b.y - m1.y;
-        coef[6] = m0.y;
-        coef[7] = a.y;
+        float best_d2 = 1.0e18f;
+        uint16_t best_i = lo_idx;
+        for(uint16_t i = lo_idx; i <= hi_idx; ++i){
+            const float dx = points_[i].x - x;
+            const float dy = points_[i].y - y;
+            const float d2 = dx * dx + dy * dy;
+            if(d2 < best_d2){
+                best_d2 = d2;
+                best_i = i;
+            }
+        }
+
+        best_d2 = 1.0e18f;
+        float best_s = std::clamp(points_[best_i].s, s_min, s_max);
+        const uint16_t start_seg = (best_i > lo_idx) ? static_cast<uint16_t>(best_i - 1U) : lo_idx;
+        const uint16_t end_seg = (best_i < hi_idx) ? best_i : static_cast<uint16_t>(hi_idx - 1U);
+
+        for(uint16_t i = start_seg; i <= end_seg; ++i){
+            const PathPoint &a = points_[i];
+            const PathPoint &b = points_[i + 1U];
+            const float abx = b.x - a.x;
+            const float aby = b.y - a.y;
+            const float ab2 = abx * abx + aby * aby;
+            if(ab2 <= 1e-10f) continue;
+
+            const float seg_ds = b.s - a.s;
+            const float t_lo = (seg_ds > 1e-7f) ? std::clamp((s_min - a.s) / seg_ds, 0.0f, 1.0f) : 0.0f;
+            const float t_hi = (seg_ds > 1e-7f) ? std::clamp((s_max - a.s) / seg_ds, 0.0f, 1.0f) : 1.0f;
+            const float t = std::clamp(((x - a.x) * abx + (y - a.y) * aby) / ab2, t_lo, t_hi);
+            const float px = a.x + abx * t - x;
+            const float py = a.y + aby * t - y;
+            const float d2 = px * px + py * py;
+            if(d2 < best_d2){
+                best_d2 = d2;
+                best_s = a.s + seg_ds * t;
+            }
+        }
+
+        return std::clamp(best_s, s_min, s_max);
+    }
+
+    // 由两端位置、一阶导、二阶导算一段五次 Hermite 系数：{ax5..ax0, ay5..ay0}
+    static void calcQuinticCoef(const Point &p0, const Direction &t0, const Point &a0,
+                                const Point &p1, const Direction &t1, const Point &a1, float *coef){
+        coef[0] = -6.0f * p0.x - 3.0f * t0.x - 0.5f * a0.x + 6.0f * p1.x - 3.0f * t1.x + 0.5f * a1.x;
+        coef[1] = 15.0f * p0.x + 8.0f * t0.x + 1.5f * a0.x - 15.0f * p1.x + 7.0f * t1.x - a1.x;
+        coef[2] = -10.0f * p0.x - 6.0f * t0.x - 1.5f * a0.x + 10.0f * p1.x - 4.0f * t1.x + 0.5f * a1.x;
+        coef[3] = 0.5f * a0.x;
+        coef[4] = t0.x;
+        coef[5] = p0.x;
+
+        coef[6] = -6.0f * p0.y - 3.0f * t0.y - 0.5f * a0.y + 6.0f * p1.y - 3.0f * t1.y + 0.5f * a1.y;
+        coef[7] = 15.0f * p0.y + 8.0f * t0.y + 1.5f * a0.y - 15.0f * p1.y + 7.0f * t1.y - a1.y;
+        coef[8] = -10.0f * p0.y - 6.0f * t0.y - 1.5f * a0.y + 10.0f * p1.y - 4.0f * t1.y + 0.5f * a1.y;
+        coef[9] = 0.5f * a0.y;
+        coef[10] = t0.y;
+        coef[11] = p0.y;
     }
 
     float evalX(uint8_t seg, float u) const {
-        return ((coef_[seg][0] * u + coef_[seg][1]) * u + coef_[seg][2]) * u + coef_[seg][3];
+        const float *c = coef_[seg];
+        return ((((c[0] * u + c[1]) * u + c[2]) * u + c[3]) * u + c[4]) * u + c[5];
     }
 
     float evalY(uint8_t seg, float u) const {
-        return ((coef_[seg][4] * u + coef_[seg][5]) * u + coef_[seg][6]) * u + coef_[seg][7];
+        const float *c = coef_[seg] + 6;
+        return ((((c[0] * u + c[1]) * u + c[2]) * u + c[3]) * u + c[4]) * u + c[5];
     }
 
     float evalDx(uint8_t seg, float u) const {
-        return (3.0f * coef_[seg][0] * u + 2.0f * coef_[seg][1]) * u + coef_[seg][2];
+        const float *c = coef_[seg];
+        return (((5.0f * c[0] * u + 4.0f * c[1]) * u + 3.0f * c[2]) * u + 2.0f * c[3]) * u + c[4];
     }
 
     float evalDy(uint8_t seg, float u) const {
-        return (3.0f * coef_[seg][4] * u + 2.0f * coef_[seg][5]) * u + coef_[seg][6];
+        const float *c = coef_[seg] + 6;
+        return (((5.0f * c[0] * u + 4.0f * c[1]) * u + 3.0f * c[2]) * u + 2.0f * c[3]) * u + c[4];
     }
 
     float evalDdx(uint8_t seg, float u) const {
-        return 6.0f * coef_[seg][0] * u + 2.0f * coef_[seg][1];
+        const float *c = coef_[seg];
+        return ((20.0f * c[0] * u + 12.0f * c[1]) * u + 6.0f * c[2]) * u + 2.0f * c[3];
     }
 
     float evalDdy(uint8_t seg, float u) const {
-        return 6.0f * coef_[seg][4] * u + 2.0f * coef_[seg][5];
+        const float *c = coef_[seg] + 6;
+        return ((20.0f * c[0] * u + 12.0f * c[1]) * u + 6.0f * c[2]) * u + 2.0f * c[3];
     }
 
     void pushPoint(float x, float y, float s){

@@ -122,6 +122,136 @@ static void testHermiteAnalytic(){
         assert(std::abs(proj - (0.30f + mm * 0.001f)) < 0.003f);
         last_proj = proj;
     }
+
+    // 兼容旧 8 系数三次 setCoef
+    float legacy_coef[HermitePath::kMaxSegNum][8]{};
+    legacy_coef[0][2] = 2.0f; // x(u) = 2u
+    legacy_coef[0][6] = 0.0f; // y(u) = 0
+    HermitePath legacy{};
+    legacy.setCoef(legacy_coef, 1U);
+    assert(legacy.isValid());
+    assert(std::abs(legacy.getTotalLength() - 2.0f) < 1e-3f);
+    const auto mid = legacy.sample(1.0f);
+    assert(std::abs(mid.x - 1.0f) < 1e-3f && std::abs(mid.tx - 1.0f) < 1e-4f && std::abs(mid.kappa) < 1e-4f);
+
+    // 端点零切线退化保护：返回有限单位切线与有限曲率
+    HermitePath degen{};
+    const HermitePath::Point dpts[2] = {{0.0f, 0.0f}, {2.0f, 0.0f}};
+    const HermitePath::Direction ddirs[2] = {{0.0f, 0.0f}, {2.0f, 0.0f}};
+    degen.setPath(dpts, ddirs, 2U);
+    assert(degen.isValid());
+    const auto s0 = degen.sample(0.0f);
+    assert(std::isfinite(s0.tx) && std::isfinite(s0.ty) && std::isfinite(s0.kappa));
+    assert(std::abs(std::hypot(s0.tx, s0.ty) - 1.0f) < 1e-4f);
+}
+
+static void testHermiteG2AndLocalProject(){
+    // 蓝场 1_CHG1（7段 U 形折返）与 6_BALL（原三次最大节点跳变 2.29 m^-1）实表回归
+    const HermitePath::Point chg1_pts[] = {
+        {1.394f, 4.457f}, {1.657f, 2.187f}, {2.473f, 0.651f}, {5.726f, 0.513f},
+        {9.067f, 0.559f}, {10.05f, 1.26f},  {9.106f, 2.035f}, {4.601f, 2.017f},
+    };
+    const HermitePath::Direction chg1_dirs[] = {
+        {0.145f, -1.248f}, {0.302f, -1.065f}, {1.27f, -0.523f}, {1.814f, -0.025f},
+        {1.25f, 0.05f},    {0.0f, 1.15f},     {-1.4f, 0.0f},    {-2.856f, 0.054f},
+    };
+    const HermitePath::Point ball_pts[] = {
+        {4.792f, 1.975f}, {7.814f, 1.945f}, {9.305f, 1.947f}, {9.639f, 3.147f}, {9.75f, 5.0f},
+    };
+    const HermitePath::Direction ball_dirs[] = {
+        {1.581f, 0.0f}, {1.619f, -0.298f}, {0.859f, 0.64f}, {0.15f, 0.845f}, {0.0f, 1.013f},
+    };
+
+    auto verify_g2_and_shape = [](const HermitePath::Point *pts, const HermitePath::Direction *dirs, uint8_t n){
+        HermitePath g2{};
+        g2.setPath(pts, dirs, n);
+        assert(g2.isValid());
+
+        // 严格验证每个内部节点左右曲率连续（±0.1mm 内无跳变）
+        for(uint8_t i = 1U; i + 1U < n; ++i){
+            const float js = g2.getPointS(i);
+            const auto left = g2.sample(js - 1e-4f);
+            const auto right = g2.sample(js + 1e-4f);
+            assert(std::abs(left.kappa - right.kappa) < 0.01f);
+            assert(left.tx * right.tx + left.ty * right.ty > 0.9999f);
+        }
+
+        // 对比原三次 Hermite 几何，验证保形偏移不超过 4 cm
+        float cubic_coef[HermitePath::kMaxSegNum][8]{};
+        for(uint8_t i = 0U; i + 1U < n; ++i){
+            const auto &a = pts[i];
+            const auto &m0 = dirs[i];
+            const auto &b = pts[i + 1U];
+            const auto &m1 = dirs[i + 1U];
+            cubic_coef[i][0] =  2.0f * a.x + m0.x - 2.0f * b.x + m1.x;
+            cubic_coef[i][1] = -3.0f * a.x - 2.0f * m0.x + 3.0f * b.x - m1.x;
+            cubic_coef[i][2] = m0.x;
+            cubic_coef[i][3] = a.x;
+            cubic_coef[i][4] =  2.0f * a.y + m0.y - 2.0f * b.y + m1.y;
+            cubic_coef[i][5] = -3.0f * a.y - 2.0f * m0.y + 3.0f * b.y - m1.y;
+            cubic_coef[i][6] = m0.y;
+            cubic_coef[i][7] = a.y;
+        }
+        HermitePath cubic{};
+        cubic.setCoef(cubic_coef, static_cast<uint8_t>(n - 1U));
+        float max_shift = 0.0f;
+        for(int k = 0; k <= 200; ++k){
+            const float s = g2.getTotalLength() * (k / 200.0f);
+            const auto pg = g2.sample(s);
+            const float sc = cubic.project(pg.x, pg.y);
+            const auto pc = cubic.sample(sc);
+            max_shift = std::max(max_shift, std::hypot(pg.x - pc.x, pg.y - pc.y));
+        }
+        assert(max_shift < 0.04f);
+        return g2;
+    };
+
+    const HermitePath chg1 = verify_g2_and_shape(chg1_pts, chg1_dirs, 8U);
+    (void)verify_g2_and_shape(ball_pts, ball_dirs, 5U);
+
+    // 局部窗口投影防 U 形跨段误跳：当前在去程 s≈6m，即使查询点跳到回程 (6.0, 2.0)，局部投影也必须锁在窗口内
+    const float global_jump_s = chg1.project(6.0f, 2.0f);
+    assert(global_jump_s > 13.0f);
+    const float local_s = chg1.project(6.0f, 2.0f, 6.0f);
+    assert(local_s >= 5.7f && local_s <= 7.5f);
+
+    // 正常跟轨时局部窗口投影仍保持毫米级连续精度
+    float hint = 2.0f;
+    for(int step = 0; step <= 40; ++step){
+        const float target_s = 2.0f + step * 0.01f;
+        const auto p = chg1.sample(target_s);
+        const float proj = chg1.project(p.x - 0.04f * p.ty, p.y + 0.04f * p.tx, hint);
+        assert(std::abs(proj - target_s) < 0.004f);
+        hint = proj;
+    }
+}
+
+static void testRandomStartDirection(){
+    float dx = 0.0f, dy = 0.0f;
+    // 1. 静止且位于预设起点：严格还原预设切向（方向与模长完全一致）
+    motion::computeStartDirection(9.649f, 0.931f, 9.649f, 0.931f, 8.95f, 1.96f,
+                                  -0.18f, 1.2f, 0.0f, 0.0f, dx, dy);
+    assert(std::abs(dx - (-0.18f)) < 1e-4f && std::abs(dy - 1.2f) < 1e-4f);
+
+    // 2. 静止且偏离预设起点 >= 0.8m：平滑转向弦向 P1-P0
+    motion::computeStartDirection(10.649f, 0.931f, 9.649f, 0.931f, 8.95f, 1.96f,
+                                  -0.18f, 1.2f, 0.0f, 0.0f, dx, dy);
+    const float chx = 8.95f - 10.649f, chy = 1.96f - 0.931f;
+    const float chn = std::hypot(chx, chy);
+    const float dn = std::hypot(dx, dy);
+    assert((dx * chx + dy * chy) / (dn * chn) > 0.999f);
+
+    // 3. 动中前向起步（合速度 > 0.25 m/s 且在前方锥内）：优先沿当前速度方向
+    motion::computeStartDirection(4.633f, 1.975f, 4.633f, 1.975f, 8.136f, 1.975f,
+                                  3.5f, 0.0f, 0.5f, 0.5f, dx, dy);
+    assert(std::abs(dx / std::hypot(dx, dy) - 0.70710678f) < 1e-3f);
+    assert(std::abs(dy / std::hypot(dx, dy) - 0.70710678f) < 1e-3f);
+
+    // 4. 反向速度或反向预设方向：拒绝倒车方向并夹紧在弦向 ±75° 前向锥内，杜绝首段回勾
+    motion::computeStartDirection(0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f,
+                                  -1.0f, 0.2f, -0.8f, 0.0f, dx, dy);
+    const float cos_ang = dx / std::hypot(dx, dy);
+    assert(cos_ang >= 0.258f && cos_ang <= 0.260f && dy > 0.0f);
 }
 
 static void testRadarTimeout(){
@@ -255,6 +385,8 @@ int main(){
     testVescTx();
     testSteering();
     testHermiteAnalytic();
+    testHermiteG2AndLocalProject();
+    testRandomStartDirection();
     testRadarTimeout();
     testPathYaw();
     testHighSpeed3MpsTier();

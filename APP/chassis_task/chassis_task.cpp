@@ -743,13 +743,10 @@ static float updateYawEstimator(void){
     return dt;
 }
 
-// 直接使用 Hermite 三次多项式的解析切线与解析曲率建立物理速度节点。
+// 直接使用保形 G² 五次 Hermite 的解析切线与解析曲率建立物理速度节点（曲率限速由 Plan::node 统一计算）。
 static motion::Geometry geometryAt(float s){
     const auto point = chassis_path.sample(s);
-    float speed_limit = isSlopeStartPath(static_cast<uint8_t>(active_path)) ? slopePathSpeedTarget(s) : kPathSpeed;
-    if(std::abs(point.kappa) > 1e-4f){
-        speed_limit = std::min(speed_limit, std::sqrt(kPathLatAccel / std::abs(point.kappa)));
-    }
+    const float speed_limit = isSlopeStartPath(static_cast<uint8_t>(active_path)) ? slopePathSpeedTarget(s) : kPathSpeed;
     const auto yaw = yawWindow();
     return {point.tx, point.ty, point.kappa, yaw.angle(s) * kDegToRad, yaw.slope(s), speed_limit};
 }
@@ -801,8 +798,8 @@ void ChassisForPathTracking(){
     const float pose_x = est.east.p, pose_y = est.north.p;
     const float total_s = chassis_path.getTotalLength();
 
-    // 连续正交投影；进度只进不退
-    float s_proj = chassis_path.project(pose_x, pose_y);
+    // 围绕当前进度的局部窗口连续正交投影；进度只进不退，防止 U 形回环或毛刺误跳锁死
+    float s_proj = chassis_path.project(pose_x, pose_y, path_progress);
     if(s_proj < path_progress){
         s_proj = path_progress;
     }
@@ -985,11 +982,17 @@ void rebuildPath(uint8_t path_id){
         dirs[i] = preset.dirs[i];
     }
 
-    // 起点用当前位姿覆盖，起点切线为：起点指向下一个点的向量（不归一化）
+    // 起点用当前位姿覆盖，起点切向按当前速度优先 + 偏移自适应平滑衔接（防首段急拐或回勾）
+    const HermitePath::Point preset_p0 = points[0];
+    const HermitePath::Direction preset_dir0 = dirs[0];
     points[0].x = radar_est.east.p;
     points[0].y = radar_est.north.p;
-    dirs[0].x = points[1].x - points[0].x;
-    dirs[0].y = points[1].y - points[0].y;
+    motion::computeStartDirection(points[0].x, points[0].y,
+                                  preset_p0.x, preset_p0.y,
+                                  points[1].x, points[1].y,
+                                  preset_dir0.x, preset_dir0.y,
+                                  radar_est.east.v, radar_est.north.v,
+                                  dirs[0].x, dirs[0].y);
 
     chassis_path.setPath(points, dirs, preset.point_num);
 
