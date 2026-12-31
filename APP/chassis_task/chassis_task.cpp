@@ -82,14 +82,14 @@ static ChassisPathId active_path;
 // 交接时保留低速微调余量，夹爪联动段的规划终速单独设为零。
 // TR1_STUDIO_BEGIN:tracking_params
 static constexpr float kHandoffSpeed = 0.1f;
-static constexpr float kPathTrackKp = 3.0f;
+static constexpr float kPathTrackKp = 3.5f;
 static constexpr float kPathTrackMaxOut = 2.5f;
 static constexpr float kPathTrackDeadBand = 0.002f;
 static constexpr float kPathDirLeadTime = 0.04f; // 切向方向微前瞻时间 s，抵消转舵滞后而不切内角
-static constexpr float kPathLatKd = 0.25f;     // 法向速度阻尼，抑制高速过弯外甩
+static constexpr float kPathLatKd = 0.32f;     // 法向速度阻尼，抑制高速过弯外甩
 static constexpr float kPathCteSlowGain = 2.0f; // 横向偏离降速增益 (1/m)，偏离大时先收速回线
 static constexpr float kPathEndCaptureDist = 0.25f; // 零终速路径的二维终点闭环吸合半径 m
-static constexpr float kPathLatAccel = 1.8f;   // 弯道等效侧向加速度预算 m/s^2
+static constexpr float kPathLatAccel = 2.6f;   // 弯道等效侧向加速度预算 m/s^2
 static constexpr float kPathDoneSpeed = 0.2f;  // 到位速度阈值 m/s
 static constexpr float kPathDoneDist = 0.2f;   // 到位剩余弧长/终点距离阈值 m
 // TR1_STUDIO_END:tracking_params
@@ -107,10 +107,10 @@ static constexpr float kPathSpeed = motion::kMaxChassisSpeed;   // 巡航速度 
 
 // 下坡路径（前 3.2m 下坡：去大地块区/拿球区）专用速度曲线
 // TR1_STUDIO_BEGIN:slope_params
-static constexpr float kSlopeEntrySpeed = 1.0f; // 坡前 0~1m 的巡航速度 m/s
+static constexpr float kSlopeEntrySpeed = 1.3f; // 坡前 0~1m 温和提速，护坡顶防离地啸叫 m/s
 static constexpr float kSlopeAccelStartS = 1.0f; // 下坡 1m 后开始线性加速 m
 static constexpr float kSlopeAccelEndS = 3.2f; // 下坡 3.2m 处结束加速 m
-static constexpr float kSlopePeakSpeed = 2.2f; // 坡末（3.2m）目标速度 m/s
+static constexpr float kSlopePeakSpeed = 2.5f; // 坡末（3.2m）目标速度 m/s
 static constexpr float kSlopeDecelEndS = 3.7f; // 加速后线性回落到出口速度的结束弧长 m
 // TR1_STUDIO_END:slope_params
 static constexpr float kSlopeExitSpeed    = kPathSpeed;  // 坡后/出口速度，与常规巡航一致 m/s
@@ -132,8 +132,8 @@ enum class YawTurnDir : uint8_t {
 // TR1_STUDIO_BEGIN:yaw_params
 static constexpr float kYawEndMargin = 0.05f;  // END 模式转完时距终点的距离 m
 static constexpr float kYawMetersPer90 = 0.9f; // 每 90° 摊多少米，唯一的核心旋钮
-static constexpr float kYawOmegaLimit = 180.0f; // 输出角速度限幅 deg/s
-static constexpr float kPathYawAccel = 720.0f; // 自动路径车身角加速度上限 deg/s²，待带载标定
+static constexpr float kYawOmegaLimit = 260.0f; // 输出角速度限幅 deg/s
+static constexpr float kPathYawAccel = 1400.0f; // 自动路径车身角加速度上限 deg/s²，待带载标定
 static constexpr float kYawDoneDeg = 7.0f;     // 到位判定：yaw 误差阈值
 static constexpr float kYawDoneOmega = 10.0f;  // 到位判定：角速度阈值 deg/s
 static constexpr float kYawKp = 2.2f;          // 角度外环 P, 1/s
@@ -152,7 +152,7 @@ static float yaw_window_len     = 0.0f;     // 窗口长度 m
 static float yaw_from_deg       = 0.0f;     // 进入路径时的 yaw
 static float yaw_delta_deg      = 0.0f;     // 带符号的转角
 static float yaw_progress_s     = 0.0f;     // END 旋转窗内部推进弧长（进窗后不受弯道/刹车低速拖慢）
-static constexpr float kYawEndMinAdvance = 1.35f; // END 窗内等效最小推进速度 m/s（180°/1.8m ≈ 1.33 s 完成）
+static constexpr float kYawEndMinAdvance = 1.95f; // END 窗内等效最小推进速度 m/s（180°/1.8m ≈ 0.92 s 完成）
 
 // yaw 估计状态（每帧与 IMU 绝对角实时展开对齐消除累积漂移，帧间 1kHz 角速度插值）
 static float yaw_fused_cont      = 0.0f;
@@ -332,10 +332,10 @@ static constexpr HermitePath::Point kPathMoveToGroundArea1Points[] = {
     {9.836f, 1.037f},
 };
 static constexpr HermitePath::Direction kPathMoveToGroundArea1Dirs[] = {
-    {1.106f, 0.0f},
-    {0.737f, -0.019f},
-    {0.326f, -0.293f},
-    {0.209f, -0.668f},
+    {3.5f, 0.0f},
+    {1.25f, 0.0f},
+    {0.9f, -0.55f},
+    {0.28f, -1.0f},
 };
 
 //大地块去交换区
@@ -354,26 +354,26 @@ static constexpr HermitePath::Direction kPathMoveToChangeArea2Dirs[] = {
 static constexpr HermitePath::Point kPathMoveToGroundArea2Points[] = {
     {4.633f, 1.975f},
     {8.136f, 1.975f},
-    {9.46f, 1.862f},
+    {9.25f, 1.82f},
     {9.836f, 0.787f},
 };
 static constexpr HermitePath::Direction kPathMoveToGroundArea2Dirs[] = {
-    {1.106f, 0.0f},
-    {0.737f, -0.019f},
-    {0.358f, -0.322f},
-    {0.249f, -0.799f},
+    {3.5f, 0.0f},
+    {1.25f, 0.0f},
+    {0.85f, -0.68f},
+    {0.18f, -1.15f},
 };
 
 //大地块区回交换区
 static constexpr HermitePath::Point kPathMoveToChangeArea3Points[] = {
     {9.649f, 0.931f},
-    {9.284f, 1.968f},
+    {8.95f, 1.96f},
     {4.792f, 1.975f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea3Dirs[] = {
-    {-0.382f, 1.193f},
-    {-2.335f, -0.211f},
-    {-2.948f, 0.0f},
+    {-0.18f, 1.2f},
+    {-1.75f, 0.0f},
+    {-3.8f, 0.0f},
 };
 
 //交换区去拿球区
@@ -401,11 +401,11 @@ static constexpr HermitePath::Point kPathMoveToChangeArea4Points[] = {
     {4.716f, 1.975f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea4Dirs[] = {
-    {-0.045f, -0.724f},
-    {-0.203f, -0.901f},
-    {-0.882f, -0.169f},
-    {-1.208f, 0.0f},
-    {-1.716f, 0.0f},
+    {-0.05f, -1.5f},
+    {-0.28f, -1.25f},
+    {-1.05f, -0.55f},
+    {-1.6f, 0.0f},
+    {-3.0f, 0.0f},
 };
 // TR1_STUDIO_END:blue_paths
 /*------------------------------ 以上为 蓝场路径表 ------------------------------*/
@@ -922,7 +922,8 @@ void ChassisForPathTracking(){
     }
 
     const float yaw_ctrl_err = yaw_ref - yaw_fused_cont;
-    const float yaw_ff = yaw.slope(yaw_progress_s) * v_yaw_adv * kRadToDeg;
+    // 前馈斜率与角度参考同相位取在 s_yaw，避免 s_yaw 已到终点角后 yaw_ff 仍多推 kYawPhaseLeadS 导致旋转过冲
+    const float yaw_ff = yaw.slope(s_yaw) * v_yaw_adv * kRadToDeg;
     float omega_des = yaw_ff + kYawKp * yaw_ctrl_err;
     math_utils::Clamp(omega_des, -kYawOmegaLimit, kYawOmegaLimit);
 

@@ -6,7 +6,7 @@ namespace motion {
 
 // 制动前瞻时间与速度斜坡响应时间。
 // TR1_STUDIO_BEGIN:speed_plan_params
-TR1_PARAM float kBrakeDelay = 0.15f;           // 制动建立前瞻时间 (s)
+TR1_PARAM float kBrakeDelay = 0.18f;           // 制动建立前瞻时间 (s)
 TR1_PARAM float kSpeedResponseTime = 0.08f;    // 速度斜坡响应时间常数 (s)
 // TR1_STUDIO_END:speed_plan_params
 
@@ -201,10 +201,13 @@ struct Plan {
         const float chassis_acc = std::min({eff_bound, node_cap[from], node_cap[to]});
 
         float b = std::min(speed_sq[to], speed_sq[from] + 2.0f * ds * chassis_acc);
+        // 旋转时单轮速度比 q 周期摆动属于内部差速调速（非整车质心刹停），
+        // 用轮端物理加减速上限而非保守的 kBrakeAccel 约束，避免边走边转区被死锁在 ~1 m/s。
+        const float wheel_acc = std::max(eff_bound, kMaxAccel * 1.6f * friction_scale);
         for(unsigned j = 0; j < 4; j++){
             const float q0 = wheel_ratio[from][j], q1 = wheel_ratio[to][j];
             if(q1 > 0.001f){
-                b = std::min(b, (q0 * q0 * speed_sq[from] + eff_bound * ds * (q0 + q1)) / (q1 * q1));
+                b = std::min(b, (q0 * q0 * speed_sq[from] + wheel_acc * ds * (q0 + q1)) / (q1 * q1));
             }
         }
         speed_sq[to] = b;
