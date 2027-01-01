@@ -6,8 +6,8 @@ namespace motion {
 
 // 制动前瞻时间与速度斜坡响应时间。
 // TR1_STUDIO_BEGIN:speed_plan_params
-TR1_PARAM float kBrakeDelay = 0.18f;           // 制动建立前瞻时间 (s)
-TR1_PARAM float kSpeedResponseTime = 0.08f;    // 速度斜坡响应时间常数 (s)
+TR1_PARAM float kBrakeDelay = 0.13f;           // 制动建立前瞻时间 (s)
+TR1_PARAM float kSpeedResponseTime = 0.04f;    // 速度斜坡响应时间常数 (s)
 // TR1_STUDIO_END:speed_plan_params
 
 inline float stopDistance(float v){

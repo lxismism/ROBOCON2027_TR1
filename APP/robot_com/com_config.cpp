@@ -227,25 +227,28 @@ uint8_t queue_empty_host_frame(uint8_t id) {
 /*--------------------------------------usb------------------------------------------*/
 
 void MotorsAllInit(){
+    // 舵向位置斜坡角加速度上限 (°/s²)：原值 2800 (48.9 rad/s²)，可按 4500 -> 6000 -> 7500 分档递增实测
+    static constexpr float kSteerRampAccel = 4500.0f;
+
     chassis_dirmotor1.deg_with_speed_init(400.0f, 5000.0f, 0.0f, 20000.0f, 20000.0f,
     Derivative_On_Measurement | INCREATEMENT_OF_OUT | OutputFilter, 0.1f,
     15.0f, 0.0f, 0.5f, 2800.0f, 2800.0f,
-    Derivative_On_Measurement, 1.0f, 2800.0f, 0.01f);
+    Derivative_On_Measurement, 1.0f, kSteerRampAccel, 0.01f);
 
     chassis_dirmotor2.deg_with_speed_init(400.0f, 5000.0f, 0.0f, 20000.0f, 20000.0f,
     Derivative_On_Measurement | INCREATEMENT_OF_OUT | OutputFilter, 0.1f,
     15.0f, 0.0f, 0.5f, 2800.0f, 2800.0f,
-    Derivative_On_Measurement, 1.0f, 2800.0f, 0.01f);
+    Derivative_On_Measurement, 1.0f, kSteerRampAccel, 0.01f);
 
     chassis_dirmotor3.deg_with_speed_init(400.0f, 5000.0f, 0.0f, 20000.0f, 20000.0f,
     Derivative_On_Measurement | INCREATEMENT_OF_OUT | OutputFilter, 0.1f,
     15.0f, 0.0f, 0.5f, 2800.0f, 2800.0f,
-    Derivative_On_Measurement, 1.0f, 2800.0f, 0.01f);
+    Derivative_On_Measurement, 1.0f, kSteerRampAccel, 0.01f);
 
     chassis_dirmotor4.deg_with_speed_init(400.0f, 5000.0f, 0.0f, 20000.0f, 20000.0f,
     Derivative_On_Measurement | INCREATEMENT_OF_OUT | OutputFilter, 0.1f,
     15.0f, 0.0f, 0.5f, 2800.0f, 2800.0f,
-    Derivative_On_Measurement, 1.0f, 2800.0f, 0.01f);
+    Derivative_On_Measurement, 1.0f, kSteerRampAccel, 0.01f);
 
     rise_motor.deg_init(400.0f, 5000.0f, 0.0f, 20000.0f, 20000.0f,
     Derivative_On_Measurement | INCREATEMENT_OF_OUT | OutputFilter, 0.1f,

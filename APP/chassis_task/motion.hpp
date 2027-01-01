@@ -17,12 +17,12 @@ namespace motion {
 //   1. 低速首测档          : Speed = 1.5, Accel = 2.6, Brake = 1.5 (kWheelMaxSpeed = 2.5，已在 2b6ea63 实车验证)
 //   2. 常规比赛档          : Speed = 2.0, Accel = 3.2, Brake = 1.5 (已实车验证零过冲)
 //   3. 高速进阶档          : Speed = 2.5, Accel = 3.8, Brake = 1.5 (已在 60127d8 实车验证)
-//   4. 极限冲刺档 (当前默认): Speed = 3.0, Accel = 4.5, Brake = 2.3 (方案1：高重刹+0.18s前瞻+快转弯快自转)
+//   4. 极限冲刺档 (当前默认): Speed = 3.0, Accel = 4.5, Brake = 2.8 (四轮VESC配平-15A + 宽START转向窗 + 低滞后前瞻)
 // TR1_STUDIO_BEGIN:motion_limits
 TR1_PARAM float kMaxChassisSpeed = 3.0f;
 TR1_PARAM float kMaxWheelSpeed = 4.2f;
 TR1_PARAM float kMaxAccel = 4.5f;
-TR1_PARAM float kBrakeAccel = 2.3f;
+TR1_PARAM float kBrakeAccel = 2.8f;
 TR1_PARAM float kMaxJerk = 60.0f;
 TR1_PARAM float kMaxSteerRate = 15.0f;
 TR1_PARAM float kMaxSteerAccel = 140.0f;

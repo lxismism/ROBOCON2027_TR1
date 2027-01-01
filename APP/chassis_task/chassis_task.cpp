@@ -89,7 +89,7 @@ static constexpr float kPathDirLeadTime = 0.04f; // 切向方向微前瞻时间 
 static constexpr float kPathLatKd = 0.32f;     // 法向速度阻尼，抑制高速过弯外甩
 static constexpr float kPathCteSlowGain = 2.0f; // 横向偏离降速增益 (1/m)，偏离大时先收速回线
 static constexpr float kPathEndCaptureDist = 0.25f; // 零终速路径的二维终点闭环吸合半径 m
-static constexpr float kPathLatAccel = 2.6f;   // 弯道等效侧向加速度预算 m/s^2
+static constexpr float kPathLatAccel = 3.0f;   // 弯道等效侧向加速度预算 m/s^2
 static constexpr float kPathDoneSpeed = 0.2f;  // 到位速度阈值 m/s
 static constexpr float kPathDoneDist = 0.2f;   // 到位剩余弧长/终点距离阈值 m
 // TR1_STUDIO_END:tracking_params
@@ -107,10 +107,10 @@ static constexpr float kPathSpeed = motion::kMaxChassisSpeed;   // 巡航速度 
 
 // 下坡路径（前 3.2m 下坡：去大地块区/拿球区）专用速度曲线
 // TR1_STUDIO_BEGIN:slope_params
-static constexpr float kSlopeEntrySpeed = 1.3f; // 坡前 0~1m 温和提速，护坡顶防离地啸叫 m/s
-static constexpr float kSlopeAccelStartS = 1.0f; // 下坡 1m 后开始线性加速 m
+static constexpr float kSlopeEntrySpeed = 1.6f; // 坡前 0~0.8m 护坡顶防离地啸叫 m/s
+static constexpr float kSlopeAccelStartS = 0.8f; // 下坡 0.8m 后开始线性加速 m
 static constexpr float kSlopeAccelEndS = 3.2f; // 下坡 3.2m 处结束加速 m
-static constexpr float kSlopePeakSpeed = 2.5f; // 坡末（3.2m）目标速度 m/s
+static constexpr float kSlopePeakSpeed = 2.8f; // 坡末（3.2m）目标速度 m/s
 static constexpr float kSlopeDecelEndS = 3.7f; // 加速后线性回落到出口速度的结束弧长 m
 // TR1_STUDIO_END:slope_params
 static constexpr float kSlopeExitSpeed    = kPathSpeed;  // 坡后/出口速度，与常规巡航一致 m/s
@@ -437,13 +437,13 @@ constexpr PathPreset makePreset(const P (&points)[N], const D (&dirs)[N],
 static constexpr PathPreset kPathPresets[] = {
     // 参数：{点表, 切线表, 旋转时机, 目标 yaw, 旋转方向, 起始比例, 结束比例, 交接速度}
     makePreset(kPathMoveToSkyAreaPoints, kPathMoveToSkyAreaDirs), // 0 SKY_AREA
-    makePreset(kPathMoveToChangeArea1Points, kPathMoveToChangeArea1Dirs, YawTurnPhase::START, 90.0f, YawTurnDir::CCW), // 1 CHANGE_AREA_1
+    makePreset(kPathMoveToChangeArea1Points, kPathMoveToChangeArea1Dirs, YawTurnPhase::START, 90.0f, YawTurnDir::CCW, 0.0f, 0.20f), // 1 CHANGE_AREA_1 (0~3.57m 宽窗平顺转)
     makePreset(kPathMoveToGroundArea1Points, kPathMoveToGroundArea1Dirs, YawTurnPhase::END, -90.0f, YawTurnDir::CCW), // 2 GROUND_AREA_1
-    makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs, YawTurnPhase::START, 90.0f, YawTurnDir::CW), // 3 CHANGE_AREA_2
+    makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs, YawTurnPhase::START, 90.0f, YawTurnDir::CW, 0.0f, 0.75f), // 3 CHANGE_AREA_2 (0~4.29m 宽窗平顺转)
     makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs, YawTurnPhase::END, -90.0f, YawTurnDir::CCW), // 4 GROUND_AREA_2
-    makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, 90.0f, YawTurnDir::CW), // 5 CHANGE_AREA_3
+    makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, 90.0f, YawTurnDir::CW, 0.0f, 0.75f), // 5 CHANGE_AREA_3 (0~4.17m 宽窗平顺转)
     makePreset(kPathMoveToBallPoints, kPathMoveToBallDirs, YawTurnPhase::END, 180.0f, YawTurnDir::CCW), // 6 BALL
-    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, -90.0f, YawTurnDir::CCW), // 7 CHANGE_AREA_4
+    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, -90.0f, YawTurnDir::CCW, 0.0f, 0.45f), // 7 CHANGE_AREA_4 (0~3.21m 宽窗平顺转)
 };
 // TR1_STUDIO_END:path_presets
 
@@ -790,8 +790,8 @@ void ChassisForPathTracking(){
         SteerChassis_solver.stop();
         return;
     }
-    // 每拍最多建 8 个速度节点。整张表完成前保持当前舵角，驱动置零。
-    if(!speed_plan.ready && !speed_plan.extend(planGeometry, 8)){
+    // 每拍最多建 32 个速度节点（4~9 ms 完成全表），整张表完成前保持当前舵角，驱动置零。
+    if(!speed_plan.ready && !speed_plan.extend(planGeometry, 32)){
         SteerChassis_solver.stop();
         return;
     }
