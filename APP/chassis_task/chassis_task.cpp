@@ -307,23 +307,23 @@ static constexpr HermitePath::Direction kPathMoveToSkyAreaDirs[] = {
 //天空块去交换区
 static constexpr HermitePath::Point kPathMoveToChangeArea1Points[] = {
     {1.394f, 4.457f},
-    {1.657f, 2.187f},
-    {2.473f, 0.651f},
-    {5.726f, 0.513f},
-    {9.067f, 0.559f},
-    {10.05f, 1.26f},
-    {9.106f, 2.035f},
+    {1.56f, 2.05f},
+    {2.55f, 0.64f},
+    {5.726f, 0.56f},
+    {9.02f, 0.56f},
+    {10.05f, 1.28f},
+    {9.05f, 2.0f},
     {4.601f, 2.017f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea1Dirs[] = {
-    {0.145f, -1.248f},
-    {0.302f, -1.065f},
-    {1.27f, -0.523f},
-    {1.814f, -0.025f},
-    {1.25f, 0.05f},
-    {0.0f, 1.15f},
-    {-1.4f, 0.0f},
-    {-2.856f, 0.054f},
+    {0.15f, -1.8f},
+    {0.35f, -1.85f},
+    {2.0f, -0.5f},
+    {2.6f, 0.0f},
+    {1.55f, 0.0f},
+    {0.0f, 1.45f},
+    {-1.6f, 0.0f},
+    {-3.0f, 0.0f},
 };
 
 //交换区去大地块区
@@ -385,33 +385,29 @@ static constexpr HermitePath::Direction kPathMoveToChangeArea3Dirs[] = {
 //交换区去拿球区
 static constexpr HermitePath::Point kPathMoveToBallPoints[] = {
     {4.792f, 1.975f},
-    {7.814f, 1.945f},
-    {9.305f, 1.947f},
-    {9.639f, 3.147f},
+    {8.9f, 1.975f},
+    {9.78f, 2.855f},
     {9.75f, 5.0f},
 };
 static constexpr HermitePath::Direction kPathMoveToBallDirs[] = {
-    {1.581f, 0.0f},
-    {1.619f, -0.298f},
-    {0.859f, 0.64f},
-    {0.15f, 0.845f},
-    {0.0f, 1.013f},
+    {3.8f, 0.0f},
+    {1.46f, 0.0f},
+    {0.0f, 1.46f},
+    {-0.02f, 2.1f},
 };
 
 //拿球区回交换区
 static constexpr HermitePath::Point kPathMoveToChangeArea4Points[] = {
     {9.714f, 4.506f},
-    {9.554f, 3.006f},
-    {9.105f, 1.928f},
-    {7.836f, 2.025f},
+    {9.8f, 2.875f},
+    {8.9f, 1.975f},
     {4.716f, 1.975f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea4Dirs[] = {
-    {-0.05f, -1.5f},
-    {-0.28f, -1.25f},
-    {-1.05f, -0.55f},
-    {-1.6f, 0.0f},
-    {-3.0f, 0.0f},
+    {0.05f, -1.6f},
+    {0.0f, -1.49f},
+    {-1.49f, 0.0f},
+    {-3.8f, 0.0f},
 };
 // TR1_STUDIO_END:blue_paths
 /*------------------------------ 以上为 蓝场路径表 ------------------------------*/
@@ -448,8 +444,8 @@ static constexpr PathPreset kPathPresets[] = {
     makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs, YawTurnPhase::START, 90.0f, YawTurnDir::CW, 0.0f, 0.29f), // 3 CHANGE_AREA_2 (0~1.82m 坡前平地转完)
     makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs, YawTurnPhase::END, -90.0f, YawTurnDir::CCW), // 4 GROUND_AREA_2
     makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, 90.0f, YawTurnDir::CW, 0.0f, 0.29f), // 5 CHANGE_AREA_3 (0~1.82m 坡前平地转完)
-    makePreset(kPathMoveToBallPoints, kPathMoveToBallDirs, YawTurnPhase::END, 180.0f, YawTurnDir::CCW), // 6 BALL
-    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, -90.0f, YawTurnDir::CCW, 0.0f, 0.45f), // 7 CHANGE_AREA_4 (0~3.21m 宽窗平顺转)
+    makePreset(kPathMoveToBallPoints, kPathMoveToBallDirs, YawTurnPhase::END, 180.0f, YawTurnDir::CCW, 0.65f, 0.99f), // 6 BALL (直道宽窗避奇异点)
+    makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, -90.0f, YawTurnDir::CCW, 0.0f, 0.36f), // 7 CHANGE_AREA_4 (0~2.61m 坡前平地转完)
 };
 // TR1_STUDIO_END:path_presets
 
