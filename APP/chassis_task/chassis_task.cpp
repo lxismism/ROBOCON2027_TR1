@@ -95,7 +95,9 @@ static constexpr float kPathDoneDist = 0.2f;   // 到位剩余弧长/终点距�
 // TR1_STUDIO_END:tracking_params
 
 static float terminalSpeed(ChassisPathId id, float handoff){
-    if(id == ChassisPathId::GROUND_AREA_1 || id == ChassisPathId::BALL){
+    if(id == ChassisPathId::SKY_AREA ||
+       id == ChassisPathId::GROUND_AREA_1 ||
+       id == ChassisPathId::BALL){
         return 0.0f;
     }
     return 0.8f * handoff;
@@ -747,12 +749,17 @@ static float updateYawEstimator(void){
     return dt;
 }
 
+// 平地满速重刹段（SKY_AREA 无上坡重力助刹）单独限制减速度，避免拖慢 4 条上坡返程段
+static constexpr float kFlatBrakeAccel = 2.3f;
+
 // 直接使用保形 G² 五次 Hermite 的解析切线与解析曲率建立物理速度节点（曲率限速由 Plan::node 统一计算）。
 static motion::Geometry geometryAt(float s){
     const auto point = chassis_path.sample(s);
     const float speed_limit = isSlopeStartPath(static_cast<uint8_t>(active_path)) ? slopePathSpeedTarget(s) : kPathSpeed;
+    const float brake_limit = (active_path == ChassisPathId::SKY_AREA) ? kFlatBrakeAccel : motion::kBrakeAccel;
     const auto yaw = yawWindow();
-    return {point.tx, point.ty, point.kappa, yaw.angle(s) * kDegToRad, yaw.slope(s), speed_limit};
+    return {point.tx, point.ty, point.kappa, yaw.angle(s) * kDegToRad, yaw.slope(s), speed_limit,
+            motion::kMaxAccel, brake_limit};
 }
 
 static motion::Geometry planGeometry(float s){
