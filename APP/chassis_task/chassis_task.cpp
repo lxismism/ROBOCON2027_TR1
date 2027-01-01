@@ -477,6 +477,8 @@ static constexpr ChassisPathMode kChassisPathMode = ChassisPathMode::RANDOM_STAR
 
 static ControlMode last_cmd_type = ControlMode::PURELY_MANUAL;
 static float path_progress = 0.0f;              // 已走过的弧长，只进不退
+static bool manual_yaw_rest = false;            // 手动静止保向已进入死区，允许底盘计时切叉型锁轮
+static float last_manual_yaw_cmd = 0.0f;        // 上一拍手动目标航向，用于即时响应右杆微调
 
 /*-------------------------------------------------以上为 路径跟踪 参数---------------------------------------------------*/
 
@@ -576,6 +578,9 @@ void chassisTask(void *argument){
             // 切换路径或重新进入跟踪时，清除上一段的进度、故障和控制器状态。
             if(chassis_cmd_msg.cmd_type != last_cmd_type ||
                (chassis_cmd_msg.cmd_type == ControlMode::PATH_TRACKING && active_path != chassis_cmd_msg.path_id)){
+                if(chassis_cmd_msg.cmd_type != ControlMode::PURELY_MANUAL){
+                    manual_yaw_rest = false;
+                }
                 if(chassis_cmd_msg.cmd_type == ControlMode::PATH_TRACKING){
                     path_progress = 0.0f;
                     PID_Reset(&pid_deg_pos);
@@ -655,9 +660,28 @@ void ChassisForManual(){
     twist.vy = chassis_cmd_msg.y_tar;
 
     const float yaw_now = imu_data_msg.yaw_deg;                 // 窗口值 [-180,180)
-    const float yaw_ref = yaw_now + math_utils::WrapAngle(
-                                    chassis_cmd_msg.yaw_deg - yaw_now, -180.0f, 180.0f);
-    twist.deg_omega = PID_Calculate(&pid_deg_pos, yaw_now, yaw_ref);
+    const float yaw_err = math_utils::WrapAngle(chassis_cmd_msg.yaw_deg - yaw_now, -180.0f, 180.0f);
+    const float yaw_ref = yaw_now + yaw_err;
+
+    // 静止且航向已收进静摩擦残差内时屏蔽保向 PID（防止每帧 IMU 微分毛刺反复清零底盘静止计时，导致进不了叉型锁轮）
+    constexpr float kManualYawRestEnterDeg = 2.0f;
+    constexpr float kManualYawRestExitDeg = 3.5f;
+    constexpr float kManualYawRestRateDps = 5.0f;
+    const bool trans_idle = (std::fabs(twist.vx) < 0.01f && std::fabs(twist.vy) < 0.01f);
+    const bool yaw_cmd_changed =
+        std::fabs(math_utils::WrapAngle(chassis_cmd_msg.yaw_deg - last_manual_yaw_cmd, -180.0f, 180.0f)) > 0.02f;
+    last_manual_yaw_cmd = chassis_cmd_msg.yaw_deg;
+
+    if(!trans_idle || yaw_cmd_changed || std::fabs(yaw_err) > kManualYawRestExitDeg){
+        manual_yaw_rest = false;
+    } else if(!manual_yaw_rest &&
+              std::fabs(yaw_err) < kManualYawRestEnterDeg &&
+              std::fabs(imu_data_msg.yaw_rate_dps) < kManualYawRestRateDps){
+        manual_yaw_rest = true;
+        PID_Reset(&pid_deg_pos);
+    }
+
+    twist.deg_omega = manual_yaw_rest ? 0.0f : PID_Calculate(&pid_deg_pos, yaw_now, yaw_ref);
 
     SteerChassis_solver.run(twist);
 }

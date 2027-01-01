@@ -166,7 +166,7 @@ void SteerChassis::run(const ChassisTwist &twist){
 
     if(std::fabs(vx) < 0.01f &&
        std::fabs(vy) < 0.01f &&
-       std::fabs(omega) < 0.01f){
+       std::fabs(omega) < 0.05f){
 
         velocitys_[0].speed = 0.0f;
         velocitys_[1].speed = 0.0f;
@@ -175,7 +175,7 @@ void SteerChassis::run(const ChassisTwist &twist){
 
         float dt = DWT_GetDeltaT(&DWT_rest_cnt_);
 
-        if(dt < kMaxDt){
+        if(dt < kMaxDt && rest_time_ <= kHomeBecauseOfRest){
             rest_time_ += dt;
         }
         
@@ -213,6 +213,7 @@ void SteerChassis::run(const ChassisTwist &twist){
 }
 
 void SteerChassis::stop(void){
+    rest_time_ = 0.0f;
     for(uint8_t i = 0; i < kWheelNum; ++i){
         steerwheels_[i].stop();
     }
