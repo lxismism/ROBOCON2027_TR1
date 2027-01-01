@@ -341,13 +341,15 @@ static constexpr HermitePath::Direction kPathMoveToGroundArea1Dirs[] = {
 //大地块去交换区
 static constexpr HermitePath::Point kPathMoveToChangeArea2Points[] = {
     {9.661f, 0.872f},
-    {8.824f, 1.945f},
+    {9.95f, 1.85f},
+    {9.15f, 1.975f},
     {4.792f, 1.975f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea2Dirs[] = {
-    {-0.182f, 1.274f},
-    {-3.324f, 0.0f},
-    {-2.948f, 0.0f},
+    {0.5f, 0.8f},
+    {-0.45f, 0.65f},
+    {-1.6f, 0.0f},
+    {-3.0f, 0.0f},
 };
 
 //交换区回大地块区
@@ -367,13 +369,15 @@ static constexpr HermitePath::Direction kPathMoveToGroundArea2Dirs[] = {
 //大地块区回交换区
 static constexpr HermitePath::Point kPathMoveToChangeArea3Points[] = {
     {9.649f, 0.931f},
-    {8.95f, 1.96f},
+    {9.98f, 1.85f},
+    {9.15f, 1.975f},
     {4.792f, 1.975f},
 };
 static constexpr HermitePath::Direction kPathMoveToChangeArea3Dirs[] = {
-    {-0.18f, 1.2f},
-    {-1.75f, 0.0f},
-    {-3.8f, 0.0f},
+    {0.55f, 0.75f},
+    {-0.45f, 0.65f},
+    {-1.6f, 0.0f},
+    {-3.0f, 0.0f},
 };
 
 //交换区去拿球区
@@ -439,9 +443,9 @@ static constexpr PathPreset kPathPresets[] = {
     makePreset(kPathMoveToSkyAreaPoints, kPathMoveToSkyAreaDirs), // 0 SKY_AREA
     makePreset(kPathMoveToChangeArea1Points, kPathMoveToChangeArea1Dirs, YawTurnPhase::START, 90.0f, YawTurnDir::CCW, 0.0f, 0.20f), // 1 CHANGE_AREA_1 (0~3.57m 宽窗平顺转)
     makePreset(kPathMoveToGroundArea1Points, kPathMoveToGroundArea1Dirs, YawTurnPhase::END, -90.0f, YawTurnDir::CCW), // 2 GROUND_AREA_1
-    makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs, YawTurnPhase::START, 90.0f, YawTurnDir::CW, 0.0f, 0.75f), // 3 CHANGE_AREA_2 (0~4.29m 宽窗平顺转)
+    makePreset(kPathMoveToChangeArea2Points, kPathMoveToChangeArea2Dirs, YawTurnPhase::START, 90.0f, YawTurnDir::CW, 0.0f, 0.29f), // 3 CHANGE_AREA_2 (0~1.82m 坡前平地转完)
     makePreset(kPathMoveToGroundArea2Points, kPathMoveToGroundArea2Dirs, YawTurnPhase::END, -90.0f, YawTurnDir::CCW), // 4 GROUND_AREA_2
-    makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, 90.0f, YawTurnDir::CW, 0.0f, 0.75f), // 5 CHANGE_AREA_3 (0~4.17m 宽窗平顺转)
+    makePreset(kPathMoveToChangeArea3Points, kPathMoveToChangeArea3Dirs, YawTurnPhase::START, 90.0f, YawTurnDir::CW, 0.0f, 0.29f), // 5 CHANGE_AREA_3 (0~1.82m 坡前平地转完)
     makePreset(kPathMoveToBallPoints, kPathMoveToBallDirs, YawTurnPhase::END, 180.0f, YawTurnDir::CCW), // 6 BALL
     makePreset(kPathMoveToChangeArea4Points, kPathMoveToChangeArea4Dirs, YawTurnPhase::START, -90.0f, YawTurnDir::CCW, 0.0f, 0.45f), // 7 CHANGE_AREA_4 (0~3.21m 宽窗平顺转)
 };

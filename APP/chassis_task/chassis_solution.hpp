@@ -206,11 +206,12 @@ private:
     static constexpr float ky3 = 0.22125f;  //ky的含义是，点到x轴的距离
     static constexpr float kx3 = 0.25f; //kx的含义是，点到y轴的距离
 
+    // 静止叉型（X 型）锁轮：四轮沿各自径向指向底盘中心，与自转切向正交，同时抑制平移与旋转滑移
     static constexpr float kWheelsRestDeg[kWheelNum]{
-        std::atan2(kx0, -ky0) * kRadToDeg,
-        std::atan2(-kx1, -ky1) * kRadToDeg,
-        std::atan2(-kx2, ky2) * kRadToDeg,
-        std::atan2(kx3, ky3) * kRadToDeg
+        std::atan2(ky0, kx0) * kRadToDeg,
+        std::atan2(ky1, -kx1) * kRadToDeg,
+        std::atan2(-ky2, -kx2) * kRadToDeg,
+        std::atan2(-ky3, kx3) * kRadToDeg
     };
 
     static constexpr std::array<float, 4> kDriveSign{1.0f, 1.0f, 1.0f, -1.0f}; //由于机械安装问题，每个轮子正转方向可能不一样，这个符号表以测试结果为准
